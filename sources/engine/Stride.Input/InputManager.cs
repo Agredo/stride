@@ -758,8 +758,9 @@ namespace Stride.Input
                     }
 #endif
                     break;
+                case AppContextType.WinUI3:
                 case AppContextType.Headless:
-                    break; // No input sources in headless mode
+                    break; // The host feeds these contexts through a simulated input source
                 default:
                     throw new InvalidOperationException("GameContext type is not supported by the InputManager");
             }

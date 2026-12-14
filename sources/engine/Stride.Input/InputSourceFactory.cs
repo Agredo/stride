@@ -50,8 +50,9 @@ namespace Stride.Input
                         return new InputSourceWinforms(((GameContextWinforms)context).Control);
                     goto default;
 #endif
+                case AppContextType.WinUI3:
                 case AppContextType.Headless:
-                    return null; // No input source in headless mode
+                    return null; // The host feeds this context through a simulated input source
                 default:
                     throw new InvalidOperationException("GameContext type is not supported by the InputManager");
             }

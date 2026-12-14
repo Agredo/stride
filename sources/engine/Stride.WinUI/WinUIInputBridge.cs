@@ -1,0 +1,305 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Stride.Core.Mathematics;
+using Stride.Input;
+using Windows.System;
+using MouseButton = Stride.Input.MouseButton;
+using StrideKeys = Stride.Input.Keys;
+
+namespace Stride.WinUI;
+
+internal sealed class WinUIInputBridge : IDisposable
+{
+    private static readonly IReadOnlyDictionary<VirtualKey, StrideKeys> KeyMap = CreateKeyMap();
+
+    private readonly StrideView view;
+    private readonly SwapChainPanel panel;
+    private readonly ConcurrentQueue<PendingInput> pending = new();
+    private readonly HashSet<MouseButton> downButtons = [];
+    private readonly HashSet<StrideKeys> downKeys = [];
+    private readonly HashSet<MouseButton> pressedThisUpdate = [];
+#pragma warning disable CA2213 // Owned by InputManager.Sources, which disposes it when removed or when the input manager is disposed.
+    private InputSourceSimulated source;
+#pragma warning restore CA2213
+    private InputManager inputManager;
+    private MouseSimulated mouse;
+    private KeyboardSimulated keyboard;
+    private Vector2? lastPosition;
+    private PendingInput held;
+    private bool disposed;
+
+    public WinUIInputBridge(StrideView view, SwapChainPanel panel)
+    {
+        this.view = view;
+        this.panel = panel;
+
+        view.PointerMoved += OnPointerMoved;
+        view.PointerPressed += OnPointerPressed;
+        view.PointerReleased += OnPointerReleased;
+        view.PointerCanceled += OnPointerCanceled;
+        view.PointerCaptureLost += OnPointerCaptureLost;
+        view.PointerWheelChanged += OnPointerWheelChanged;
+        view.KeyDown += OnKeyDown;
+        view.KeyUp += OnKeyUp;
+        view.LostFocus += OnLostFocus;
+    }
+
+    public void Attach(InputManager input)
+    {
+        if (source != null)
+            return;
+
+        source = new InputSourceSimulated();
+        inputManager = input;
+        input.Sources.Add(source);
+        mouse = source.AddMouse();
+        keyboard = source.AddKeyboard();
+    }
+
+    public void Detach()
+    {
+        pending.Clear();
+        downButtons.Clear();
+        downKeys.Clear();
+        pressedThisUpdate.Clear();
+        held = null;
+        lastPosition = null;
+        if (inputManager != null && source != null)
+            inputManager.Sources.Remove(source);
+        inputManager = null;
+        source = null;
+        mouse = null;
+        keyboard = null;
+    }
+
+    public void Apply()
+    {
+        if (mouse == null || keyboard == null)
+            return;
+
+        pressedThisUpdate.Clear();
+        while (TakeNext() is { } next)
+        {
+            if (next.Released is { } released && pressedThisUpdate.Contains(released))
+            {
+                held = next;
+                break;
+            }
+
+            next.Apply(mouse, keyboard);
+
+            if (next.Pressed is { } pressed)
+                pressedThisUpdate.Add(pressed);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (disposed)
+            return;
+
+        disposed = true;
+        view.PointerMoved -= OnPointerMoved;
+        view.PointerPressed -= OnPointerPressed;
+        view.PointerReleased -= OnPointerReleased;
+        view.PointerCanceled -= OnPointerCanceled;
+        view.PointerCaptureLost -= OnPointerCaptureLost;
+        view.PointerWheelChanged -= OnPointerWheelChanged;
+        view.KeyDown -= OnKeyDown;
+        view.KeyUp -= OnKeyUp;
+        view.LostFocus -= OnLostFocus;
+    }
+
+    private PendingInput TakeNext()
+    {
+        if (held is { } next)
+        {
+            held = null;
+            return next;
+        }
+
+        return pending.TryDequeue(out var queued) ? queued : null;
+    }
+
+    private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        QueuePosition(e);
+        e.Handled = true;
+    }
+
+    private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        view.Focus(FocusState.Pointer);
+        view.CapturePointer(e.Pointer);
+        QueuePosition(e);
+
+        var point = e.GetCurrentPoint(panel);
+        var button = ToMouseButton(point.Properties.PointerUpdateKind);
+        downButtons.Add(button);
+        pending.Enqueue(new PendingInput((m, _) => m.SimulateMouseDown(button))
+        {
+            Pressed = button,
+        });
+        e.Handled = true;
+    }
+
+    private void OnPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        QueuePosition(e);
+
+        var point = e.GetCurrentPoint(panel);
+        var button = ToMouseButton(point.Properties.PointerUpdateKind);
+        if (downButtons.Remove(button))
+            pending.Enqueue(Release(button));
+        view.ReleasePointerCapture(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnPointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        ReleaseButtons();
+        e.Handled = true;
+    }
+
+    private void OnPointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        ReleaseButtons();
+        e.Handled = true;
+    }
+
+    private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        var delta = e.GetCurrentPoint(panel).Properties.MouseWheelDelta / 120f;
+        pending.Enqueue(new PendingInput((m, _) => m.SimulateMouseWheel(delta)));
+        e.Handled = true;
+    }
+
+    private void OnKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!KeyMap.TryGetValue(e.Key, out var key))
+            return;
+
+        if (downKeys.Add(key))
+            pending.Enqueue(new PendingInput((_, k) => k.SimulateDown(key)));
+
+        e.Handled = true;
+    }
+
+    private void OnKeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (!KeyMap.TryGetValue(e.Key, out var key))
+            return;
+
+        if (downKeys.Remove(key))
+            pending.Enqueue(new PendingInput((_, k) => k.SimulateUp(key)));
+
+        e.Handled = true;
+    }
+
+    private void OnLostFocus(object sender, RoutedEventArgs e)
+    {
+        foreach (var key in downKeys)
+            pending.Enqueue(new PendingInput((_, k) => k.SimulateUp(key)));
+        downKeys.Clear();
+        ReleaseButtons();
+    }
+
+    private void ReleaseButtons()
+    {
+        foreach (var button in downButtons)
+            pending.Enqueue(Release(button));
+        downButtons.Clear();
+    }
+
+    private static PendingInput Release(MouseButton button) => new((m, _) => m.SimulateMouseUp(button))
+    {
+        Released = button,
+    };
+
+    private void QueuePosition(PointerRoutedEventArgs e)
+    {
+        var width = panel.ActualWidth;
+        var height = panel.ActualHeight;
+        if (width <= 0 || height <= 0)
+            return;
+
+        var point = e.GetCurrentPoint(panel).Position;
+        var position = new Vector2((float)(point.X / width), (float)(point.Y / height));
+        pending.Enqueue(new PendingInput((m, _) => MoveTo(m, position)));
+    }
+
+    private void MoveTo(MouseSimulated simulatedMouse, Vector2 position)
+    {
+        if (simulatedMouse.IsPositionLocked && lastPosition is { } last)
+            simulatedMouse.SetPosition(simulatedMouse.Position + (position - last));
+        else
+            simulatedMouse.SetPosition(position);
+
+        lastPosition = position;
+    }
+
+    private static MouseButton ToMouseButton(PointerUpdateKind kind)
+    {
+        return kind switch
+        {
+            PointerUpdateKind.RightButtonPressed or PointerUpdateKind.RightButtonReleased => MouseButton.Right,
+            PointerUpdateKind.MiddleButtonPressed or PointerUpdateKind.MiddleButtonReleased => MouseButton.Middle,
+            PointerUpdateKind.XButton1Pressed or PointerUpdateKind.XButton1Released => MouseButton.Extended1,
+            PointerUpdateKind.XButton2Pressed or PointerUpdateKind.XButton2Released => MouseButton.Extended2,
+            _ => MouseButton.Left,
+        };
+    }
+
+    private static IReadOnlyDictionary<VirtualKey, StrideKeys> CreateKeyMap()
+    {
+        var map = new Dictionary<VirtualKey, StrideKeys>();
+        for (var i = 0; i < 26; i++)
+            map[(VirtualKey)((int)VirtualKey.A + i)] = (StrideKeys)((int)StrideKeys.A + i);
+        for (var i = 0; i < 10; i++)
+        {
+            map[(VirtualKey)((int)VirtualKey.Number0 + i)] = (StrideKeys)((int)StrideKeys.D0 + i);
+            map[(VirtualKey)((int)VirtualKey.NumberPad0 + i)] = (StrideKeys)((int)StrideKeys.NumPad0 + i);
+        }
+        for (var i = 0; i < 12; i++)
+            map[(VirtualKey)((int)VirtualKey.F1 + i)] = (StrideKeys)((int)StrideKeys.F1 + i);
+
+        map[VirtualKey.Back] = StrideKeys.Back;
+        map[VirtualKey.Tab] = StrideKeys.Tab;
+        map[VirtualKey.Enter] = StrideKeys.Enter;
+        map[VirtualKey.Escape] = StrideKeys.Escape;
+        map[VirtualKey.Space] = StrideKeys.Space;
+        map[VirtualKey.Left] = StrideKeys.Left;
+        map[VirtualKey.Up] = StrideKeys.Up;
+        map[VirtualKey.Right] = StrideKeys.Right;
+        map[VirtualKey.Down] = StrideKeys.Down;
+        map[VirtualKey.Shift] = StrideKeys.LeftShift;
+        map[VirtualKey.Control] = StrideKeys.LeftCtrl;
+        map[VirtualKey.Menu] = StrideKeys.LeftAlt;
+        map[VirtualKey.CapitalLock] = StrideKeys.CapsLock;
+        map[VirtualKey.PageUp] = StrideKeys.PageUp;
+        map[VirtualKey.PageDown] = StrideKeys.PageDown;
+        map[VirtualKey.Home] = StrideKeys.Home;
+        map[VirtualKey.End] = StrideKeys.End;
+        map[VirtualKey.Insert] = StrideKeys.Insert;
+        map[VirtualKey.Delete] = StrideKeys.Delete;
+        map[(VirtualKey)0xAD] = StrideKeys.VolumeMute;
+        map[(VirtualKey)0xAE] = StrideKeys.VolumeDown;
+        map[(VirtualKey)0xAF] = StrideKeys.VolumeUp;
+        return map;
+    }
+
+    private sealed record PendingInput(Action<MouseSimulated, KeyboardSimulated> Apply)
+    {
+        public MouseButton? Pressed { get; init; }
+
+        public MouseButton? Released { get; init; }
+    }
+}

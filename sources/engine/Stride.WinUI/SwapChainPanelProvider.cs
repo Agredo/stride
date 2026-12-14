@@ -1,0 +1,191 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+using System;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Stride.Graphics;
+using WinRT;
+
+namespace Stride.WinUI;
+
+internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
+{
+    [ComImport]
+    [Guid("63aad0b8-7c24-40ff-85a8-640d944cc325")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ISwapChainPanelNative
+    {
+        [PreserveSig]
+        int SetSwapChain(IntPtr swapChain);
+    }
+
+    private readonly StrideView view;
+    private readonly SwapChainPanel panel;
+    private readonly DispatcherQueue dispatcher;
+    private int width;
+    private int height;
+    private float compositionScaleX = 1f;
+    private float compositionScaleY = 1f;
+    private volatile bool isFocused;
+    private volatile bool isVisible;
+    private bool disposed;
+
+    public SwapChainPanelProvider(StrideView view, SwapChainPanel panel)
+    {
+        this.view = view;
+        this.panel = panel;
+        dispatcher = view.DispatcherQueue;
+
+        panel.SizeChanged += OnPanelSizeChanged;
+        panel.CompositionScaleChanged += OnPanelCompositionScaleChanged;
+        panel.Loaded += OnPanelLoaded;
+        panel.Unloaded += OnPanelUnloaded;
+        view.GotFocus += OnViewGotFocus;
+        view.LostFocus += OnViewLostFocus;
+        view.SizeChanged += OnViewSizeChanged;
+
+        UpdateSnapshot(raiseEvents: false);
+    }
+
+    public int Width => Volatile.Read(ref width);
+
+    public int Height => Volatile.Read(ref height);
+
+    public float CompositionScaleX => compositionScaleX;
+
+    public float CompositionScaleY => compositionScaleY;
+
+    public bool IsFocused => isFocused;
+
+    public bool IsVisible => isVisible;
+
+    public event EventHandler SizeChanged;
+
+    public event EventHandler FocusChanged;
+
+    public void SetSwapChain(IntPtr swapChain)
+    {
+        if (disposed)
+            return;
+
+        if (dispatcher.HasThreadAccess)
+        {
+            SetSwapChainCore(swapChain);
+            return;
+        }
+
+        if (swapChain == IntPtr.Zero)
+        {
+            dispatcher.TryEnqueue(() => SetSwapChainCore(IntPtr.Zero));
+            return;
+        }
+
+        using var completed = new ManualResetEventSlim();
+        ExceptionDispatchInfo error = null;
+        if (!dispatcher.TryEnqueue(() =>
+        {
+            try
+            {
+                SetSwapChainCore(swapChain);
+            }
+            catch (Exception e)
+            {
+                error = ExceptionDispatchInfo.Capture(e);
+            }
+            finally
+            {
+                completed.Set();
+            }
+        }))
+        {
+            throw new InvalidOperationException("The WinUI dispatcher is not available.");
+        }
+
+        completed.Wait();
+        error?.Throw();
+    }
+
+    internal void Dispose()
+    {
+        if (disposed)
+            return;
+
+        disposed = true;
+        panel.SizeChanged -= OnPanelSizeChanged;
+        panel.CompositionScaleChanged -= OnPanelCompositionScaleChanged;
+        panel.Loaded -= OnPanelLoaded;
+        panel.Unloaded -= OnPanelUnloaded;
+        view.GotFocus -= OnViewGotFocus;
+        view.LostFocus -= OnViewLostFocus;
+        view.SizeChanged -= OnViewSizeChanged;
+    }
+
+    private void SetSwapChainCore(IntPtr swapChain)
+    {
+        if (disposed)
+            return;
+
+        var panelNative = panel.As<ISwapChainPanelNative>();
+        var result = panelNative.SetSwapChain(swapChain);
+        if (result < 0)
+            Marshal.ThrowExceptionForHR(result);
+    }
+
+    private void UpdateSnapshot(bool raiseEvents)
+    {
+        var scaleX = (float)panel.CompositionScaleX;
+        var scaleY = (float)panel.CompositionScaleY;
+        if (scaleX <= 0)
+            scaleX = 1f;
+        if (scaleY <= 0)
+            scaleY = 1f;
+
+        var newWidth = (int)Math.Round(panel.ActualWidth * scaleX);
+        var newHeight = (int)Math.Round(panel.ActualHeight * scaleY);
+        var visible = newWidth > 0 && newHeight > 0 && panel.Visibility == Visibility.Visible && view.Visibility == Visibility.Visible;
+        var sizeChanged = newWidth != Volatile.Read(ref width)
+            || newHeight != Volatile.Read(ref height)
+            || scaleX != compositionScaleX
+            || scaleY != compositionScaleY;
+
+        compositionScaleX = scaleX;
+        compositionScaleY = scaleY;
+        Volatile.Write(ref width, newWidth);
+        Volatile.Write(ref height, newHeight);
+        isVisible = visible;
+
+        if (raiseEvents && sizeChanged)
+            SizeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnPanelSizeChanged(object sender, SizeChangedEventArgs e) => UpdateSnapshot(true);
+
+    private void OnViewSizeChanged(object sender, SizeChangedEventArgs e) => UpdateSnapshot(true);
+
+    private void OnPanelCompositionScaleChanged(SwapChainPanel sender, object args) => UpdateSnapshot(true);
+
+    private void OnPanelLoaded(object sender, RoutedEventArgs e) => UpdateSnapshot(true);
+
+    private void OnPanelUnloaded(object sender, RoutedEventArgs e)
+    {
+        isVisible = false;
+        UpdateSnapshot(true);
+    }
+
+    private void OnViewGotFocus(object sender, RoutedEventArgs e)
+    {
+        isFocused = true;
+        FocusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnViewLostFocus(object sender, RoutedEventArgs e)
+    {
+        isFocused = false;
+        FocusChanged?.Invoke(this, EventArgs.Empty);
+    }
+}
