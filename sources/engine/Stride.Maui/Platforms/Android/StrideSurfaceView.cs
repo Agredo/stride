@@ -11,6 +11,7 @@ using Android.Graphics;
 using Android.Runtime;
 using Android.Views;
 using Java.Interop;
+using Stride.Core;
 using Stride.Core.Mathematics;
 using Stride.Engine;
 using Stride.Games;
@@ -302,7 +303,9 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
 
     private static Context CreateContext()
     {
-        return (Context?)Microsoft.Maui.ApplicationModel.Platform.CurrentActivity ?? global::Android.App.Application.Context;
+        var context = (Context?)Microsoft.Maui.ApplicationModel.Platform.CurrentActivity ?? global::Android.App.Application.Context;
+        PlatformAndroid.Context ??= context;
+        return context;
     }
 
     private void SetNativeSurface(IntPtr window)
