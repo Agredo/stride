@@ -759,6 +759,7 @@ namespace Stride.Input
 #endif
                     break;
                 case AppContextType.WinUI3:
+                case AppContextType.NativeSurface:
                 case AppContextType.Headless:
                     break; // The host feeds these contexts through a simulated input source
                 default:

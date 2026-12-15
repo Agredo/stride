@@ -575,6 +575,30 @@ namespace Stride.Graphics
                 throw new InvalidOperationException("Cannot create a swapchain: Vulkan surface extensions are not available. This may happen when using a headless ICD.");
 
             // Create surface
+            if (Description.DeviceWindowHandle.Context == Games.AppContextType.NativeSurface)
+            {
+                if (Description.DeviceWindowHandle.NativeWindow is not INativeSurfaceProvider provider || provider.NativeSurface == IntPtr.Zero)
+                    throw new InvalidOperationException("The native surface provider has no surface.");
+
+#if STRIDE_PLATFORM_ANDROID
+                var createInfo = new VkAndroidSurfaceCreateInfoKHR
+                {
+                    sType = VkStructureType.AndroidSurfaceCreateInfoKHR,
+                    window = provider.NativeSurface,
+                };
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateAndroidSurfaceKHR(GraphicsDevice.NativeInstance, &createInfo, null, out surface));
+#elif STRIDE_PLATFORM_IOS
+                var createInfo = new VkMetalSurfaceCreateInfoEXT
+                {
+                    sType = VkStructureType.MetalSurfaceCreateInfoEXT,
+                    pLayer = provider.NativeSurface,
+                };
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateMetalSurfaceEXT(GraphicsDevice.NativeInstance, &createInfo, null, out surface));
+#else
+                throw new PlatformNotSupportedException("Native surfaces are only supported on Android and iOS.");
+#endif
+            }
+            else
 #if STRIDE_UI_SDL
             // iOS reuses the SDL surface-creation path (GameContextiOS inherits GameContextSDL);
             // SDL's VulkanCreateSurface routes to VkMetalSurfaceCreateInfoEXT internally on iOS.

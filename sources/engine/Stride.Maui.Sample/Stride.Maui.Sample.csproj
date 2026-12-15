@@ -1,8 +1,10 @@
 <Project>
   <Import Project="$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildProjectDirectory), 'Directory.Build.props'))/sdk/Stride.Build.Sdk/Sdk/Sdk.props" />
   <PropertyGroup>
-    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
-    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <TargetFrameworks>net10.0-windows10.0.19041.0</TargetFrameworks>
+    <TargetFrameworks Condition="$(_StridePlatforms.Contains(';Android;'))">$(TargetFrameworks);$(StrideFrameworkAndroid)</TargetFrameworks>
+    <TargetFrameworks Condition="$(_StridePlatforms.Contains(';iOS;'))">$(TargetFrameworks);$(StrideFrameworkiOS)</TargetFrameworks>
+    <TargetPlatformMinVersion Condition="$(TargetFramework.StartsWith('net10.0-windows'))">10.0.17763.0</TargetPlatformMinVersion>
     <OutputType>Exe</OutputType>
     <RootNamespace>Stride.Maui.Sample</RootNamespace>
     <UseMaui>true</UseMaui>
@@ -13,12 +15,14 @@
     <ApplicationId>com.stride.mauisample</ApplicationId>
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
-    <WindowsPackageType>None</WindowsPackageType>
-    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
-    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <WindowsPackageType Condition="$(TargetFramework.StartsWith('net10.0-windows'))">None</WindowsPackageType>
+    <WindowsAppSDKSelfContained Condition="$(TargetFramework.StartsWith('net10.0-windows'))">true</WindowsAppSDKSelfContained>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' And $(TargetFramework.StartsWith('net10.0-windows'))">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
+    <RuntimeIdentifiers Condition="'$(TargetFramework)' == '$(StrideFrameworkAndroid)'">android-arm64;android-x64</RuntimeIdentifiers>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.StartsWith('net10.0-windows'))">10.0.17763.0</SupportedOSPlatformVersion>
     <DisableMauiImplicitPackageReferences>true</DisableMauiImplicitPackageReferences>
     <StrideGraphicsApiDependent>true</StrideGraphicsApiDependent>
+    <StrideUISceneManifest Condition="'$(TargetPlatformIdentifier)' == 'iOS'">false</StrideUISceneManifest>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>

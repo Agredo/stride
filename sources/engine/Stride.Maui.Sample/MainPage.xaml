@@ -11,8 +11,6 @@
             <VerticalStackLayout Padding="12" Spacing="8">
                 <Label Text="Stride Sphere in .NET MAUI" FontSize="18" FontAttributes="Bold" />
                 <Label x:Name="StatusText" Text="Starting..." />
-                <Button Text="Start" Clicked="OnStartClicked" />
-                <Button Text="Stop" Clicked="OnStopClicked" />
                 <Label Text="Sphere" FontAttributes="Bold" Margin="0,8,0,0" />
                 <Label x:Name="SphereInfoText" />
                 <Label Text="Position X" />

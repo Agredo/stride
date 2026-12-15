@@ -30,7 +30,7 @@ public partial class MainPage : ContentPage
         var newGame = new SphereGame();
         ApplySliderValues(newGame);
         game = newGame;
-        Stride.Game = newGame;
+        Stride.Start(newGame);
     }
 
     private void ApplySliderValues(SphereGame target)
@@ -54,16 +54,5 @@ public partial class MainPage : ContentPage
             return;
 
         SphereInfoText.Text = $"Position ({SliderX.Value:0.00}, {SliderY.Value:0.00}, {SliderZ.Value:0.00}) · Size {SliderSize.Value:0.00}";
-    }
-
-    private void OnStartClicked(object sender, EventArgs e)
-    {
-        if (!Stride.IsRunning)
-            StartGame();
-    }
-
-    private void OnStopClicked(object sender, EventArgs e)
-    {
-        Stride.Stop();
     }
 }

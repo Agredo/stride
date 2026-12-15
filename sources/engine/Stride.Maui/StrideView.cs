@@ -68,9 +68,24 @@ public class StrideView : View
     public bool IsRunning => Handler is StrideViewHandler handler && handler.IsRunning;
 
     /// <summary>
+    /// Gets the game currently hosted by the view, or <see langword="null"/>.
+    /// </summary>
+    public Game? CurrentGame => Handler is StrideViewHandler handler ? handler.CurrentGame : Game;
+
+    /// <summary>
     /// Gets the last exception that stopped the game, or <see langword="null"/>.
     /// </summary>
     public Exception? LastError => Handler is StrideViewHandler handler ? handler.LastError : null;
+
+    /// <summary>
+    /// Starts the given game in the control.
+    /// </summary>
+    /// <param name="game">The game to run. The view owns and disposes it when it stops.</param>
+    public void Start(Game game)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        Game = game;
+    }
 
     /// <summary>
     /// Stops the running game.
@@ -79,6 +94,8 @@ public class StrideView : View
     {
         if (Handler is StrideViewHandler handler)
             handler.StopGame();
+        else
+            Game = null;
     }
 
     internal void RaiseGameStarted() => GameStarted?.Invoke(this, EventArgs.Empty);

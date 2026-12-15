@@ -3,12 +3,20 @@
 
 using Microsoft.Maui.Handlers;
 using Stride.Engine;
+#if STRIDE_MAUI_WINDOWS
 using NativeStrideView = Stride.WinUI.StrideView;
+#elif STRIDE_PLATFORM_ANDROID
+using NativeStrideView = Stride.Maui.Platforms.Android.StrideSurfaceView;
+#elif STRIDE_PLATFORM_IOS
+using NativeStrideView = Stride.Maui.Platforms.iOS.StrideMetalView;
+#else
+#error A supported MAUI platform (Windows, Android or iOS) is required.
+#endif
 
 namespace Stride.Maui;
 
 /// <summary>
-/// Connects a <see cref="StrideView"/> to a WinUI 3 <see cref="NativeStrideView"/>.
+/// Connects a <see cref="StrideView"/> to its platform-specific native view.
 /// </summary>
 public partial class StrideViewHandler : ViewHandler<StrideView, NativeStrideView>
 {
@@ -45,6 +53,11 @@ public partial class StrideViewHandler : ViewHandler<StrideView, NativeStrideVie
     /// Gets a value indicating whether a game is currently running.
     /// </summary>
     public bool IsRunning => PlatformView?.IsRunning ?? false;
+
+    /// <summary>
+    /// Gets the game currently hosted by the control, or <see langword="null"/>.
+    /// </summary>
+    public Game? CurrentGame => PlatformView?.CurrentGame ?? pendingGame;
 
     /// <summary>
     /// Gets the last exception that stopped the game, or <see langword="null"/>.
