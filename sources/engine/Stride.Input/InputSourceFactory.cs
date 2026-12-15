@@ -51,6 +51,7 @@ namespace Stride.Input
                     goto default;
 #endif
                 case AppContextType.WinUI3:
+                case AppContextType.NativeSurface:
                 case AppContextType.Headless:
                     return null; // The host feeds this context through a simulated input source
                 default:

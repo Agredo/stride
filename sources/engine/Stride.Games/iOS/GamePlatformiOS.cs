@@ -70,6 +70,7 @@ namespace Stride.Games
             return type switch
             {
                 AppContextType.iOS => new GameWindowSDL(),
+                AppContextType.NativeSurface => new GameWindowNativeSurface(),
                 AppContextType.Headless => new GameWindowHeadless(),
                 _ => null,
             };
@@ -77,6 +78,34 @@ namespace Stride.Games
 
         public override List<GraphicsDeviceInformation> FindBestDevices(GameGraphicsParameters preferredParameters)
         {
+            if (gameWindow is GameWindowNativeSurface nativeSurfaceWindow)
+            {
+                var graphicsAdapter = GraphicsAdapterFactory.DefaultAdapter;
+                var graphicsDeviceInfos = new List<GraphicsDeviceInformation>();
+                var preferredGraphicsProfiles = preferredParameters.PreferredGraphicsProfile;
+                var size = nativeSurfaceWindow.ClientBounds.Size;
+                foreach (var featureLevel in preferredGraphicsProfiles)
+                {
+                    if (graphicsAdapter.IsProfileSupported(featureLevel))
+                    {
+                        var deviceInfo = new GraphicsDeviceInformation
+                        {
+                            Adapter = graphicsAdapter,
+                            GraphicsProfile = featureLevel,
+                            PresentationParameters = new PresentationParameters(size.Width, size.Height, nativeSurfaceWindow.NativeWindow)
+                            {
+                                BackBufferFormat = preferredParameters.PreferredBackBufferFormat,
+                                DepthStencilFormat = preferredParameters.PreferredDepthStencilFormat,
+                            }
+                        };
+                        graphicsDeviceInfos.Add(deviceInfo);
+                        break;
+                    }
+                }
+
+                return graphicsDeviceInfos;
+            }
+
             var gameWindowiOS = gameWindow as GameWindowSDL;
             if (gameWindowiOS != null)
             {
