@@ -43,6 +43,8 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     private Thread? gameThread;
     private bool startPending;
     private bool disposed;
+    private bool disposePending;
+    private bool disposeManaged;
     private Exception? lastError;
     private EventHandler? sizeChanged;
     private EventHandler? focusChanged;
@@ -147,6 +149,7 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
         if (this.game != null)
             throw new InvalidOperationException("A game is already running in this view.");
 
+        lastError = null;
         this.game = game;
         startPending = true;
         TryStartPending();
@@ -245,15 +248,22 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     /// <inheritdoc/>
     protected override void OnDetachedFromWindow()
     {
-        UpdateVisibility();
         inputBridge.CancelAll();
         base.OnDetachedFromWindow();
+        UpdateVisibility();
     }
 
     /// <inheritdoc/>
     protected override void OnVisibilityChanged(global::Android.Views.View changedView, ViewStates visibility)
     {
         base.OnVisibilityChanged(changedView, visibility);
+        UpdateVisibility();
+    }
+
+    /// <inheritdoc/>
+    protected override void OnWindowVisibilityChanged(ViewStates visibility)
+    {
+        base.OnWindowVisibilityChanged(visibility);
         UpdateVisibility();
     }
 
@@ -293,12 +303,20 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
 
         disposed = true;
         Stop();
-        inputBridge.Dispose();
         Holder?.RemoveCallback(this);
-        if (gameThread == null)
-            ReleasePendingWindows();
+        SetNativeSurface(IntPtr.Zero);
 
-        base.Dispose(disposing);
+        if (gameThread == null)
+        {
+            inputBridge.Dispose();
+            ReleasePendingWindows();
+            base.Dispose(disposing);
+        }
+        else
+        {
+            disposePending = true;
+            disposeManaged = disposing;
+        }
     }
 
     private static Context CreateContext()
@@ -412,7 +430,7 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
             }
 
             var reportedError = error;
-            Post(() => OnGameEnded(runningGame, reportedError));
+            Microsoft.Maui.ApplicationModel.MainThread.BeginInvokeOnMainThread(() => OnGameEnded(runningGame, reportedError));
         }
     }
 
@@ -426,6 +444,15 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
         lastError = error;
         inputBridge.Detach();
         ReleasePendingWindows();
+
+        if (disposePending)
+        {
+            var disposing = disposeManaged;
+            disposePending = false;
+            inputBridge.Dispose();
+            base.Dispose(disposing);
+            return;
+        }
 
         if (error != null)
             GameFaulted?.Invoke(this, error);

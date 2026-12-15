@@ -19,7 +19,7 @@ internal sealed class GameWindowNativeSurface : GameWindow<INativeSurfaceProvide
     private int requestedWidth;
     private int requestedHeight;
     private bool isMouseVisible = true;
-    private bool focused;
+    private volatile bool focused;
 
     public override bool AllowUserResizing
     {

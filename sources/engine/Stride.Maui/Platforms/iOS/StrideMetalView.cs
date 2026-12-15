@@ -8,6 +8,7 @@ using System.Threading;
 using CoreAnimation;
 using CoreGraphics;
 using Foundation;
+using Microsoft.Maui.ApplicationModel;
 using ObjCRuntime;
 using Stride.Core.Mathematics;
 using Stride.Engine;
@@ -36,6 +37,8 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
     private Thread? gameThread;
     private bool startPending;
     private bool disposed;
+    private bool disposePending;
+    private bool disposeManaged;
     private Exception? lastError;
     private EventHandler? sizeChanged;
     private EventHandler? focusChanged;
@@ -113,8 +116,35 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         remove => focusChanged -= value;
     }
 
+    /// <summary>
+    /// Creates the <see cref="CAMetalLayer"/> that backs the view.
+    /// </summary>
     [Export("layerClass")]
     public static Class LayerClass() => new Class(typeof(CAMetalLayer));
+
+    /// <inheritdoc/>
+    public override bool Hidden
+    {
+        get => base.Hidden;
+        set
+        {
+            base.Hidden = value;
+            UpdateVisibility();
+            TryStartPending();
+        }
+    }
+
+    /// <inheritdoc/>
+    public override nfloat Alpha
+    {
+        get => base.Alpha;
+        set
+        {
+            base.Alpha = value;
+            UpdateVisibility();
+            TryStartPending();
+        }
+    }
 
     /// <summary>
     /// Starts the given game in the view.
@@ -128,6 +158,7 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         if (this.game != null)
             throw new InvalidOperationException("A game is already running in this view.");
 
+        lastError = null;
         this.game = game;
         startPending = true;
         TryStartPending();
@@ -163,12 +194,13 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         var scale = (double)ContentScaleFactor;
         var width = (int)Math.Round((double)Bounds.Width * scale);
         var height = (int)Math.Round((double)Bounds.Height * scale);
-        if (width <= 0 || height <= 0)
-            return;
+        if (width > 0 && height > 0)
+        {
+            metalLayer.ContentsScale = ContentScaleFactor;
+            metalLayer.DrawableSize = new CGSize(width, height);
+            UpdateSurfaceSize(width, height);
+        }
 
-        metalLayer.ContentsScale = ContentScaleFactor;
-        metalLayer.DrawableSize = new CGSize(width, height);
-        UpdateSurfaceSize(width, height);
         UpdateVisibility();
         TryStartPending();
     }
@@ -189,8 +221,12 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         {
             touchIds.Clear();
             inputBridge.CancelAll();
+            isVisible = false;
         }
-        UpdateVisibility();
+        else
+        {
+            UpdateVisibility();
+        }
     }
 
     /// <inheritdoc/>
@@ -231,8 +267,17 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         disposed = true;
         touchIds.Clear();
         Stop();
-        inputBridge.Dispose();
-        base.Dispose(disposing);
+
+        if (gameThread == null)
+        {
+            inputBridge.Dispose();
+            base.Dispose(disposing);
+        }
+        else
+        {
+            disposePending = true;
+            disposeManaged = disposing;
+        }
     }
 
     private void HandleTouches(NSSet touches, TouchPhase phase)
@@ -290,6 +335,8 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         isVisible = Window != null
             && !Hidden
             && Alpha > 0
+            && Bounds.Width > 0
+            && Bounds.Height > 0
             && Volatile.Read(ref surfaceWidth) > 0
             && Volatile.Read(ref surfaceHeight) > 0;
     }
@@ -363,7 +410,7 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
             }
 
             var reportedError = error;
-            InvokeOnMainThread(() => OnGameEnded(runningGame, reportedError));
+            MainThread.BeginInvokeOnMainThread(() => OnGameEnded(runningGame, reportedError));
         }
     }
 
@@ -376,6 +423,15 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         gameThread = null;
         lastError = error;
         inputBridge.Detach();
+
+        if (disposePending)
+        {
+            var disposing = disposeManaged;
+            disposePending = false;
+            inputBridge.Dispose();
+            base.Dispose(disposing);
+            return;
+        }
 
         if (error != null)
             GameFaulted?.Invoke(this, error);

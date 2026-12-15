@@ -20,6 +20,7 @@ namespace Stride.Graphics
 
         private VkSwapchainKHR swapChain;
         private VkSurfaceKHR surface;
+        private IntPtr surfaceNativeSurface;
 
         private Texture backBuffer;
 
@@ -49,7 +50,8 @@ namespace Stride.Graphics
 
             backBuffer = new Texture(device);
 
-            CreateSurface();
+            if (!CreateSurface())
+                throw new InvalidOperationException("The native surface provider has no surface.");
 
             // Initialize the swap chain
             CreateSwapChain(Description.BackBufferWidth, Description.BackBufferHeight, Description.BackBufferFormat);
@@ -249,6 +251,7 @@ namespace Stride.Graphics
 
             GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(GraphicsDevice.NativeInstance, surface, null);
             surface = VkSurfaceKHR.Null;
+            surfaceNativeSurface = IntPtr.Zero;
 
             base.OnDestroyed(immediately);
         }
@@ -293,11 +296,36 @@ namespace Stride.Graphics
             RecreateBackBuffer(width, height, format);
         }
 
+        private bool HasNativeSurface()
+        {
+            var window = Description.DeviceWindowHandle;
+            if (window?.Context != Games.AppContextType.NativeSurface)
+                return true;
+
+            return window.NativeWindow is INativeSurfaceProvider provider && provider.NativeSurface != IntPtr.Zero;
+        }
+
+        private bool NativeSurfaceChanged()
+        {
+            var window = Description.DeviceWindowHandle;
+            if (window?.Context != Games.AppContextType.NativeSurface)
+                return false;
+
+            return window.NativeWindow is not INativeSurfaceProvider provider || provider.NativeSurface != surfaceNativeSurface;
+        }
+
         private void RecreateBackBuffer(int width, int height, PixelFormat format)
         {
+            // Keep the old swapchain while the native view has no surface (Android SurfaceDestroyed).
+            if (!HasNativeSurface())
+            {
+                recreationPending = true;
+                return;
+            }
+
             // A swapchain cannot be 0x0: keep the current one until the window is restored;
             // Description keeps the requested size and format, which CreateSwapChain reads then
-            if (IsSurfaceEmpty())
+            if (!NativeSurfaceChanged() && IsSurfaceEmpty())
             {
                 recreationPending = true;
                 return;
@@ -372,10 +400,33 @@ namespace Stride.Graphics
 
         private unsafe void CreateSwapChain(int width, int height, PixelFormat desiredFormat)
         {
-            // Surface lost (Android suspend) — recreate from the current native window before any query.
-            var probeResult = GraphicsDevice.NativeInstanceApi.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GraphicsDevice.NativePhysicalDevice, surface, out _);
-            if (probeResult == VkResult.ErrorSurfaceLostKHR)
-                RecreateSurface();
+            // Recreate the surface when it was lost or when the native view now exposes a different surface.
+            if (surface == VkSurfaceKHR.Null || NativeSurfaceChanged())
+            {
+                if (!HasNativeSurface())
+                {
+                    recreationPending = true;
+                    return;
+                }
+
+                if (surface == VkSurfaceKHR.Null)
+                    CreateSurface();
+                else
+                    RecreateSurface();
+            }
+            else
+            {
+                var probeResult = GraphicsDevice.NativeInstanceApi.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GraphicsDevice.NativePhysicalDevice, surface, out _);
+                if (probeResult == VkResult.ErrorSurfaceLostKHR)
+                {
+                    if (!HasNativeSurface())
+                    {
+                        recreationPending = true;
+                        return;
+                    }
+                    RecreateSurface();
+                }
+            }
 
             var formats = new[] { desiredFormat, PixelFormat.B8G8R8A8_UNorm_SRgb, PixelFormat.R8G8B8A8_UNorm_SRgb, PixelFormat.B8G8R8A8_UNorm, PixelFormat.R8G8B8A8_UNorm };
 
@@ -558,11 +609,13 @@ namespace Stride.Graphics
             {
                 GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(GraphicsDevice.NativeInstance, surface, null);
                 surface = VkSurfaceKHR.Null;
+                surfaceNativeSurface = IntPtr.Zero;
             }
-            CreateSurface();
+            if (!CreateSurface())
+                throw new InvalidOperationException("The native surface provider has no surface.");
         }
 
-        private unsafe void CreateSurface()
+        private unsafe bool CreateSurface()
         {
             // Check for Window Handle parameter
             if (Description.DeviceWindowHandle == null)
@@ -577,26 +630,31 @@ namespace Stride.Graphics
             // Create surface
             if (Description.DeviceWindowHandle.Context == Games.AppContextType.NativeSurface)
             {
-                if (Description.DeviceWindowHandle.NativeWindow is not INativeSurfaceProvider provider || provider.NativeSurface == IntPtr.Zero)
-                    throw new InvalidOperationException("The native surface provider has no surface.");
+                if (Description.DeviceWindowHandle.NativeWindow is not INativeSurfaceProvider provider)
+                    return false;
+
+                var nativeSurface = provider.NativeSurface;
+                if (nativeSurface == IntPtr.Zero)
+                    return false;
 
 #if STRIDE_PLATFORM_ANDROID
                 var createInfo = new VkAndroidSurfaceCreateInfoKHR
                 {
                     sType = VkStructureType.AndroidSurfaceCreateInfoKHR,
-                    window = provider.NativeSurface,
+                    window = nativeSurface,
                 };
                 GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateAndroidSurfaceKHR(GraphicsDevice.NativeInstance, &createInfo, null, out surface));
 #elif STRIDE_PLATFORM_IOS
                 var createInfo = new VkMetalSurfaceCreateInfoEXT
                 {
                     sType = VkStructureType.MetalSurfaceCreateInfoEXT,
-                    pLayer = provider.NativeSurface,
+                    pLayer = nativeSurface,
                 };
                 GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateMetalSurfaceEXT(GraphicsDevice.NativeInstance, &createInfo, null, out surface));
 #else
                 throw new PlatformNotSupportedException("Native surfaces are only supported on Android and iOS.");
 #endif
+                surfaceNativeSurface = nativeSurface;
             }
             else
 #if STRIDE_UI_SDL
@@ -640,6 +698,7 @@ namespace Stride.Graphics
             {
                 throw new NotSupportedException();
             }
+            return true;
         }
 
         private unsafe void CreateBackBuffers()
