@@ -58,15 +58,4 @@ public sealed partial class MainWindow : Window
 
         SphereInfoText.Text = $"Position ({SliderX.Value:0.00}, {SliderY.Value:0.00}, {SliderZ.Value:0.00}) · Size {SliderSize.Value:0.00}";
     }
-
-    private void OnStartClick(object sender, RoutedEventArgs e)
-    {
-        if (StrideView.CurrentGame == null)
-            StartGame();
-    }
-
-    private void OnStopClick(object sender, RoutedEventArgs e)
-    {
-        StrideView.Stop();
-    }
 }
