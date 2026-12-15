@@ -22,6 +22,7 @@ public sealed partial class MainWindow : Window
                 StatusText.Text = "Stopped";
         };
         StrideView.GameFaulted += (_, error) => StatusText.Text = "Error: " + error.Message;
+        Closed += (_, _) => StrideView.Dispose();
 
         UpdateSphereInfo();
         StartGame();
@@ -60,7 +61,7 @@ public sealed partial class MainWindow : Window
 
     private void OnStartClick(object sender, RoutedEventArgs e)
     {
-        if (!StrideView.IsRunning)
+        if (StrideView.CurrentGame == null)
             StartGame();
     }
 

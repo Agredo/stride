@@ -77,6 +77,8 @@ namespace Stride.Graphics
 
         private bool IsWinUI3SwapChain => Description.DeviceWindowHandle?.Context == Games.AppContextType.WinUI3;
         private uint swapChainVersion;
+        private float winUI3TransformScaleX = float.NaN;
+        private float winUI3TransformScaleY = float.NaN;
 
         /// <summary>
         ///   Gets the internal DXGI Swap-Chain.
@@ -412,6 +414,9 @@ namespace Stride.Graphics
                 CopyBackBufferToD3D11SwapChain();
 #endif
 
+            if (IsWinUI3SwapChain)
+                UpdateWinUI3SwapChainTransform();
+
             HResult result = swapChain->Present((uint) presentInterval,  presentFlags);
 
             if (result.IsFailure)
@@ -476,6 +481,8 @@ namespace Stride.Graphics
                 panel.SetSwapChain(IntPtr.Zero);
             }
 
+            winUI3TransformScaleX = float.NaN;
+            winUI3TransformScaleY = float.NaN;
             SafeRelease(ref swapChain);
 #if STRIDE_GRAPHICS_API_DIRECT3D12
             ReleaseD3D11Presenter();
@@ -658,6 +665,9 @@ namespace Stride.Graphics
             if (Description.DeviceWindowHandle.NativeWindow is not ISwapChainPanelProvider panel)
                 throw new InvalidOperationException("The WinUI 3 context requires an ISwapChainPanelProvider as its native window.");
 
+            if (Description.MultisampleCount != MultisampleCount.None)
+                throw new NotSupportedException("Multisampled swap chains are not supported by a WinUI 3 SwapChainPanel.");
+
             // Composite swap chains always use the flip model and two buffers.
             useFlipModel = true;
             bufferCount = 2;
@@ -696,6 +706,8 @@ namespace Stride.Graphics
 
             swapChain = newSwapChain;
             swapChainVersion = GetLatestDxgiSwapChainVersion(newSwapChain);
+            winUI3TransformScaleX = float.NaN;
+            winUI3TransformScaleY = float.NaN;
 
             panel.SetSwapChain((IntPtr)swapChain);
             UpdateWinUI3SwapChainTransform();
@@ -711,6 +723,9 @@ namespace Stride.Graphics
             if (scaleX <= 0 || scaleY <= 0)
                 return;
 
+            if (scaleX == winUI3TransformScaleX && scaleY == winUI3TransformScaleY)
+                return;
+
             Matrix3X2F transform = new()
             {
                 DXGI11 = 1f / scaleX,
@@ -718,7 +733,12 @@ namespace Stride.Graphics
             };
 
             var swapChain2 = NativeSwapChain.AsComPtrUnsafe<IDXGISwapChain1, IDXGISwapChain2>();
-            swapChain2.SetMatrixTransform(ref transform);
+            HResult result = swapChain2.SetMatrixTransform(ref transform);
+            if (result.IsFailure)
+                return;
+
+            winUI3TransformScaleX = scaleX;
+            winUI3TransformScaleY = scaleY;
         }
 
 #if STRIDE_PLATFORM_UWP

@@ -23,7 +23,7 @@ public sealed class WinUISphereGame : EmbeddedSceneGame
     private volatile float sphereZ;
     private volatile float sphereScale = 1f;
 
-    private Entity sphereEntity;
+    private Entity sphereEntity = null!;
 
     /// <summary>
     /// Gets or sets the horizontal position of the sphere.

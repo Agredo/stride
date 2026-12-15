@@ -25,7 +25,7 @@ namespace Stride.Embedding.SphereGame;
 /// </summary>
 public abstract class EmbeddedSceneGame : Game
 {
-    private Texture skyTexture;
+    private Texture? skyTexture;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="EmbeddedSceneGame"/> class.
@@ -47,12 +47,12 @@ public abstract class EmbeddedSceneGame : Game
     /// <summary>
     /// Gets the scene the application can add its own entities and loaded models to.
     /// </summary>
-    public Scene Scene { get; private set; }
+    public Scene Scene { get; private set; } = null!;
 
     /// <summary>
     /// Gets the camera of the scene.
     /// </summary>
-    public CameraComponent Camera { get; private set; }
+    public CameraComponent Camera { get; private set; } = null!;
 
     /// <inheritdoc/>
     protected override async Task LoadContent()

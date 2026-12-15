@@ -33,7 +33,8 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
     private float compositionScaleY = 1f;
     private volatile bool isFocused;
     private volatile bool isVisible;
-    private bool disposed;
+    private volatile bool disposed;
+    private bool isPanelLoaded;
 
     public SwapChainPanelProvider(StrideView view, SwapChainPanel panel)
     {
@@ -56,9 +57,9 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
 
     public int Height => Volatile.Read(ref height);
 
-    public float CompositionScaleX => compositionScaleX;
+    public float CompositionScaleX => Volatile.Read(ref compositionScaleX);
 
-    public float CompositionScaleY => compositionScaleY;
+    public float CompositionScaleY => Volatile.Read(ref compositionScaleY);
 
     public bool IsFocused => isFocused;
 
@@ -116,6 +117,7 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
             return;
 
         disposed = true;
+        isVisible = false;
         panel.SizeChanged -= OnPanelSizeChanged;
         panel.CompositionScaleChanged -= OnPanelCompositionScaleChanged;
         panel.Loaded -= OnPanelLoaded;
@@ -127,7 +129,7 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
 
     private void SetSwapChainCore(IntPtr swapChain)
     {
-        if (disposed)
+        if (disposed || !isPanelLoaded)
             return;
 
         var panelNative = panel.As<ISwapChainPanelNative>();
@@ -147,14 +149,14 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
 
         var newWidth = (int)Math.Round(panel.ActualWidth * scaleX);
         var newHeight = (int)Math.Round(panel.ActualHeight * scaleY);
-        var visible = newWidth > 0 && newHeight > 0 && panel.Visibility == Visibility.Visible && view.Visibility == Visibility.Visible;
+        var visible = isPanelLoaded && newWidth > 0 && newHeight > 0 && panel.Visibility == Visibility.Visible && view.Visibility == Visibility.Visible;
         var sizeChanged = newWidth != Volatile.Read(ref width)
             || newHeight != Volatile.Read(ref height)
-            || scaleX != compositionScaleX
-            || scaleY != compositionScaleY;
+            || scaleX != Volatile.Read(ref compositionScaleX)
+            || scaleY != Volatile.Read(ref compositionScaleY);
 
-        compositionScaleX = scaleX;
-        compositionScaleY = scaleY;
+        Volatile.Write(ref compositionScaleX, scaleX);
+        Volatile.Write(ref compositionScaleY, scaleY);
         Volatile.Write(ref width, newWidth);
         Volatile.Write(ref height, newHeight);
         isVisible = visible;
@@ -169,11 +171,15 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
 
     private void OnPanelCompositionScaleChanged(SwapChainPanel sender, object args) => UpdateSnapshot(true);
 
-    private void OnPanelLoaded(object sender, RoutedEventArgs e) => UpdateSnapshot(true);
+    private void OnPanelLoaded(object sender, RoutedEventArgs e)
+    {
+        isPanelLoaded = true;
+        UpdateSnapshot(true);
+    }
 
     private void OnPanelUnloaded(object sender, RoutedEventArgs e)
     {
-        isVisible = false;
+        isPanelLoaded = false;
         UpdateSnapshot(true);
     }
 

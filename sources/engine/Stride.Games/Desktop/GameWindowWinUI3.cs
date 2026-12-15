@@ -2,6 +2,7 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
+using System.Diagnostics;
 using Stride.Core.Mathematics;
 using Stride.Graphics;
 
@@ -12,15 +13,10 @@ namespace Stride.Games;
 /// </summary>
 internal sealed class GameWindowWinUI3 : GameWindow<ISwapChainPanelProvider>
 {
-    private const int DefaultWidth = 800;
-    private const int DefaultHeight = 480;
-
     private ISwapChainPanelProvider panel;
     private WindowHandle windowHandle;
-    private int requestedWidth;
-    private int requestedHeight;
     private bool isMouseVisible = true;
-    private bool focused;
+    private volatile bool focused;
 
     public override bool AllowUserResizing
     {
@@ -34,13 +30,7 @@ internal sealed class GameWindowWinUI3 : GameWindow<ISwapChainPanelProvider>
         {
             var width = panel?.Width ?? 0;
             var height = panel?.Height ?? 0;
-            if (width <= 0 || height <= 0)
-            {
-                width = requestedWidth > 0 ? requestedWidth : DefaultWidth;
-                height = requestedHeight > 0 ? requestedHeight : DefaultHeight;
-            }
-
-            return new Rectangle(0, 0, width, height);
+            return width > 0 && height > 0 ? new Rectangle(0, 0, width, height) : Rectangle.Empty;
         }
     }
 
@@ -97,8 +87,6 @@ internal sealed class GameWindowWinUI3 : GameWindow<ISwapChainPanelProvider>
     protected override void Initialize(GameContext<ISwapChainPanelProvider> context)
     {
         panel = context.Control ?? throw new ArgumentNullException(nameof(context.Control));
-        requestedWidth = context.RequestedWidth;
-        requestedHeight = context.RequestedHeight;
         windowHandle = new WindowHandle(AppContextType.WinUI3, panel, IntPtr.Zero);
         focused = panel.IsFocused;
         panel.SizeChanged += OnPanelSizeChanged;
@@ -107,12 +95,14 @@ internal sealed class GameWindowWinUI3 : GameWindow<ISwapChainPanelProvider>
 
     internal override void Resize(int width, int height)
     {
-        requestedWidth = width;
-        requestedHeight = height;
+        // The panel size follows the XAML layout.
     }
 
     internal override void Run()
     {
+        Debug.Assert(InitCallback != null, $"{nameof(InitCallback)} is null");
+        Debug.Assert(RunCallback != null, $"{nameof(RunCallback)} is null");
+
         InitCallback?.Invoke();
 
         while (!Exiting)
@@ -120,6 +110,8 @@ internal sealed class GameWindowWinUI3 : GameWindow<ISwapChainPanelProvider>
             RunCallback?.Invoke();
         }
 
+        OnClosing(this, EventArgs.Empty);
+        Destroy();
         ExitCallback?.Invoke();
     }
 

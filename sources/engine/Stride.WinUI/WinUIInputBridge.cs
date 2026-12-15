@@ -143,11 +143,13 @@ internal sealed class WinUIInputBridge : IDisposable
 
         var point = e.GetCurrentPoint(panel);
         var button = ToMouseButton(point.Properties.PointerUpdateKind);
-        downButtons.Add(button);
-        pending.Enqueue(new PendingInput((m, _) => m.SimulateMouseDown(button))
+        if (downButtons.Add(button))
         {
-            Pressed = button,
-        });
+            pending.Enqueue(new PendingInput((m, _) => m.SimulateMouseDown(button))
+            {
+                Pressed = button,
+            });
+        }
         e.Handled = true;
     }
 
@@ -159,7 +161,8 @@ internal sealed class WinUIInputBridge : IDisposable
         var button = ToMouseButton(point.Properties.PointerUpdateKind);
         if (downButtons.Remove(button))
             pending.Enqueue(Release(button));
-        view.ReleasePointerCapture(e.Pointer);
+        if (downButtons.Count == 0)
+            view.ReleasePointerCapture(e.Pointer);
         e.Handled = true;
     }
 
@@ -187,9 +190,9 @@ internal sealed class WinUIInputBridge : IDisposable
         if (!KeyMap.TryGetValue(e.Key, out var key))
             return;
 
-        if (downKeys.Add(key))
-            pending.Enqueue(new PendingInput((_, k) => k.SimulateDown(key)));
-
+        // Enqueue every KeyDown, including OS key repeats, so Stride sees the same repeat counts as with WinForms and SDL.
+        downKeys.Add(key);
+        pending.Enqueue(new PendingInput((_, k) => k.SimulateDown(key)));
         e.Handled = true;
     }
 
@@ -268,7 +271,7 @@ internal sealed class WinUIInputBridge : IDisposable
             map[(VirtualKey)((int)VirtualKey.Number0 + i)] = (StrideKeys)((int)StrideKeys.D0 + i);
             map[(VirtualKey)((int)VirtualKey.NumberPad0 + i)] = (StrideKeys)((int)StrideKeys.NumPad0 + i);
         }
-        for (var i = 0; i < 12; i++)
+        for (var i = 0; i < 24; i++)
             map[(VirtualKey)((int)VirtualKey.F1 + i)] = (StrideKeys)((int)StrideKeys.F1 + i);
 
         map[VirtualKey.Back] = StrideKeys.Back;
@@ -281,15 +284,35 @@ internal sealed class WinUIInputBridge : IDisposable
         map[VirtualKey.Right] = StrideKeys.Right;
         map[VirtualKey.Down] = StrideKeys.Down;
         map[VirtualKey.Shift] = StrideKeys.LeftShift;
+        map[VirtualKey.LeftShift] = StrideKeys.LeftShift;
+        map[VirtualKey.RightShift] = StrideKeys.RightShift;
         map[VirtualKey.Control] = StrideKeys.LeftCtrl;
+        map[VirtualKey.LeftControl] = StrideKeys.LeftCtrl;
+        map[VirtualKey.RightControl] = StrideKeys.RightCtrl;
         map[VirtualKey.Menu] = StrideKeys.LeftAlt;
+        map[VirtualKey.LeftMenu] = StrideKeys.LeftAlt;
+        map[VirtualKey.RightMenu] = StrideKeys.RightAlt;
+        map[VirtualKey.LeftWindows] = StrideKeys.LeftWin;
+        map[VirtualKey.RightWindows] = StrideKeys.RightWin;
+        map[VirtualKey.Application] = StrideKeys.Apps;
         map[VirtualKey.CapitalLock] = StrideKeys.CapsLock;
+        map[VirtualKey.NumberKeyLock] = StrideKeys.NumLock;
+        map[VirtualKey.Scroll] = StrideKeys.Scroll;
+        map[VirtualKey.Pause] = StrideKeys.Pause;
+        map[VirtualKey.Print] = StrideKeys.Print;
+        map[VirtualKey.Snapshot] = StrideKeys.PrintScreen;
         map[VirtualKey.PageUp] = StrideKeys.PageUp;
         map[VirtualKey.PageDown] = StrideKeys.PageDown;
         map[VirtualKey.Home] = StrideKeys.Home;
         map[VirtualKey.End] = StrideKeys.End;
         map[VirtualKey.Insert] = StrideKeys.Insert;
         map[VirtualKey.Delete] = StrideKeys.Delete;
+        map[VirtualKey.Multiply] = StrideKeys.Multiply;
+        map[VirtualKey.Add] = StrideKeys.Add;
+        map[VirtualKey.Separator] = StrideKeys.Separator;
+        map[VirtualKey.Subtract] = StrideKeys.Subtract;
+        map[VirtualKey.Decimal] = StrideKeys.Decimal;
+        map[VirtualKey.Divide] = StrideKeys.Divide;
         map[(VirtualKey)0xAD] = StrideKeys.VolumeMute;
         map[(VirtualKey)0xAE] = StrideKeys.VolumeDown;
         map[(VirtualKey)0xAF] = StrideKeys.VolumeUp;
