@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Handlers;
 using Stride.Engine;
 #if STRIDE_MAUI_WINDOWS
@@ -69,8 +70,11 @@ public partial class StrideViewHandler : ViewHandler<StrideView, NativeStrideVie
     /// </summary>
     public void StopGame()
     {
-        pendingGame = null;
-        PlatformView?.Stop();
+        RunOnMainThread(() =>
+        {
+            pendingGame = null;
+            PlatformView?.Stop();
+        });
     }
 
     /// <summary>
@@ -78,7 +82,7 @@ public partial class StrideViewHandler : ViewHandler<StrideView, NativeStrideVie
     /// </summary>
     public static void MapGame(StrideViewHandler handler, StrideView view)
     {
-        handler.UpdateGame();
+        RunOnMainThread(handler.UpdateGame);
     }
 
     /// <summary>
@@ -86,8 +90,11 @@ public partial class StrideViewHandler : ViewHandler<StrideView, NativeStrideVie
     /// </summary>
     public static void MapInitializeDatabase(StrideViewHandler handler, StrideView view)
     {
-        if (handler.PlatformView is { } platformView)
-            platformView.InitializeDatabase = view.InitializeDatabase;
+        RunOnMainThread(() =>
+        {
+            if (handler.PlatformView is { } platformView)
+                platformView.InitializeDatabase = view.InitializeDatabase;
+        });
     }
 
     /// <inheritdoc/>
@@ -107,12 +114,25 @@ public partial class StrideViewHandler : ViewHandler<StrideView, NativeStrideVie
     protected override void DisconnectHandler(NativeStrideView platformView)
     {
         pendingGame = null;
+        startedGame = null;
         platformView.GameStarted -= OnPlatformGameStarted;
         platformView.GameStopped -= OnPlatformGameStopped;
         platformView.GameFaulted -= OnPlatformGameFaulted;
-        platformView.Stop();
+
+        if (VirtualView is { } virtualView && virtualView.Game != null)
+            virtualView.Game = null;
+        if (platformView.IsRunning || platformView.CurrentGame != null)
+            platformView.Stop();
 
         base.DisconnectHandler(platformView);
+    }
+
+    private static void RunOnMainThread(Action action)
+    {
+        if (MainThread.IsMainThread)
+            action();
+        else
+            MainThread.BeginInvokeOnMainThread(action);
     }
 
     private void UpdateGame()
@@ -140,18 +160,22 @@ public partial class StrideViewHandler : ViewHandler<StrideView, NativeStrideVie
             return;
         }
 
-        startedGame = game;
         StartPlatformGame(platformView, game);
     }
 
     private void StartPlatformGame(NativeStrideView platformView, Game game)
     {
+        if (VirtualView is { } view)
+            platformView.InitializeDatabase = view.InitializeDatabase;
+
         try
         {
             platformView.Start(game);
+            startedGame = game;
         }
         catch (Exception e)
         {
+            startedGame = null;
             lastError = e;
             VirtualView?.RaiseGameFaulted(e);
         }
@@ -170,9 +194,16 @@ public partial class StrideViewHandler : ViewHandler<StrideView, NativeStrideVie
         pendingGame = null;
         if (pending != null && platformView != null && ReferenceEquals(VirtualView?.Game, pending))
         {
-            startedGame = pending;
             StartPlatformGame(platformView, pending);
             return;
+        }
+
+        if (platformView != null && !platformView.IsRunning && platformView.CurrentGame == null)
+        {
+            var virtualView = VirtualView;
+            if (virtualView != null && startedGame != null && ReferenceEquals(virtualView.Game, startedGame))
+                virtualView.Game = null;
+            startedGame = null;
         }
 
         VirtualView?.RaiseGameStopped();

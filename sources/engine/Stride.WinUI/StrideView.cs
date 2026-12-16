@@ -2,9 +2,9 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
-using System.Threading;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Stride.Embedding;
 using Stride.Engine;
 using Stride.Games;
 
@@ -13,16 +13,15 @@ namespace Stride.WinUI;
 /// <summary>
 /// A WinUI 3 control that hosts a Stride <see cref="Game"/> in a <see cref="SwapChainPanel"/>.
 /// </summary>
-public sealed class StrideView : UserControl, IDisposable
+/// <remarks>
+/// The game runs on a thread of its own. Unloading the control stops the game; call <see cref="Start"/> with a new game
+/// once the control is loaded again. Call the members on the UI thread.
+/// </remarks>
+public sealed class StrideView : UserControl, IDisposable, IGameHostView
 {
-    private readonly SwapChainPanel panel;
     private readonly SwapChainPanelProvider provider;
-    private readonly WinUIInputBridge inputBridge;
-    private Game game;
-    private Thread gameThread;
+    private readonly GameHost host;
     private bool isLoaded;
-    private bool startPending;
-    private bool disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="StrideView"/> class.
@@ -34,7 +33,7 @@ public sealed class StrideView : UserControl, IDisposable
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
-        panel = new SwapChainPanel
+        var panel = new SwapChainPanel
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
@@ -42,7 +41,11 @@ public sealed class StrideView : UserControl, IDisposable
         Content = panel;
 
         provider = new SwapChainPanelProvider(this, panel);
-        inputBridge = new WinUIInputBridge(this, panel);
+        host = new GameHost(this, new WinUIInputBridge(this, panel));
+        host.GameStarted += (_, e) => GameStarted?.Invoke(this, e);
+        host.GameStopped += (_, e) => GameStopped?.Invoke(this, e);
+        host.GameFaulted += (_, error) => GameFaulted?.Invoke(this, error);
+        provider.SizeChanged += (_, _) => host.TryStartPending();
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -59,207 +62,72 @@ public sealed class StrideView : UserControl, IDisposable
     public event EventHandler GameStopped;
 
     /// <summary>
-    /// Occurs on the UI thread when the game ended with an exception.
+    /// Occurs on the UI thread when the game ended with an exception, before <see cref="GameStopped"/>.
     /// </summary>
     public event EventHandler<Exception> GameFaulted;
 
     /// <summary>
-    /// Gets a value indicating whether a game is currently running.
+    /// Gets a value indicating whether the game thread is running.
     /// </summary>
-    public bool IsRunning => gameThread is { IsAlive: true };
+    public bool IsRunning => host.IsRunning;
 
     /// <summary>
-    /// Gets the game currently hosted by the view, or <see langword="null"/>.
+    /// Gets the game the view hosts, or <see langword="null"/>.
     /// </summary>
-    public Game CurrentGame => game;
+    public Game CurrentGame => host.CurrentGame;
 
     /// <summary>
-    /// Gets the last exception that stopped the game, or <see langword="null"/>.
+    /// Gets the exception that stopped the last game, or <see langword="null"/>.
     /// </summary>
-    public Exception LastError { get; private set; }
+    public Exception LastError => host.LastError;
 
     /// <summary>
-    /// Gets or sets whether the game initializes the asset database.
+    /// Gets or sets a value indicating whether the next game started in the view initializes the asset database.
     /// </summary>
-    public bool InitializeDatabase { get; set; } = true;
-
-    /// <summary>
-    /// Starts the given game in the control.
-    /// </summary>
-    /// <param name="game">The game to run. The view owns and disposes it when it stops.</param>
-    public void Start(Game game)
+    public bool InitializeDatabase
     {
-        ArgumentNullException.ThrowIfNull(game);
-        if (disposed)
-            throw new ObjectDisposedException(nameof(StrideView));
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            DispatcherQueue.TryEnqueue(() => Start(game));
-            return;
-        }
-        if (this.game != null)
-            throw new InvalidOperationException("A game is already running in this view.");
-
-        this.game = game;
-        startPending = true;
-        provider.SizeChanged += OnProviderSizeChangedForStart;
-        TryStartPending();
+        get => host.InitializeDatabase;
+        set => host.InitializeDatabase = value;
     }
 
-    /// <summary>
-    /// Stops the running game.
-    /// </summary>
-    public void Stop()
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            if (!disposed)
-                DispatcherQueue.TryEnqueue(Stop);
-            return;
-        }
+    bool IGameHostView.CanStartGame => isLoaded && provider.Width > 0 && provider.Height > 0;
 
-        startPending = false;
-        provider.SizeChanged -= OnProviderSizeChangedForStart;
+    int IGameHostView.PixelWidth => provider.Width;
 
-        if (game == null)
-            return;
+    int IGameHostView.PixelHeight => provider.Height;
 
-        if (gameThread == null)
-        {
-            var pendingGame = game;
-            game = null;
-            try
-            {
-                pendingGame.Dispose();
-            }
-            finally
-            {
-                if (!disposed)
-                    GameStopped?.Invoke(this, EventArgs.Empty);
-            }
-            return;
-        }
-
-        game.Exit();
-    }
+    string IGameHostView.GameThreadName => "Stride WinUI 3 game";
 
     /// <summary>
-    /// Stops the game and releases the control's subscriptions.
+    /// Starts the game once the view is loaded and has a size.
     /// </summary>
-    public void Dispose()
-    {
-        if (disposed)
-            return;
+    /// <param name="game">The game to run. The view owns it from now on, and disposes it when it stops.</param>
+    public void Start(Game game) => host.Start(game);
 
-        Stop();
-        disposed = true;
-        provider.Dispose();
-        inputBridge.Dispose();
-    }
+    /// <summary>
+    /// Stops the game. A running game stops at its next update, and <see cref="GameStopped"/> occurs once it has.
+    /// </summary>
+    public void Stop() => host.Stop();
+
+    /// <summary>
+    /// Stops the game and releases the panel once the game thread no longer uses it.
+    /// </summary>
+    public void Dispose() => host.Dispose(provider.Dispose);
+
+    GameContext IGameHostView.CreateGameContext(int width, int height) => new GameContextWinUI3(provider, width, height);
+
+    void IGameHostView.PostToUIThread(Action action) => DispatcherQueue.TryEnqueue(() => action());
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         isLoaded = true;
-        TryStartPending();
+        host.TryStartPending();
         Focus(FocusState.Programmatic);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         isLoaded = false;
-        Stop();
-    }
-
-    private void OnProviderSizeChangedForStart(object sender, EventArgs e) => TryStartPending();
-
-    private void TryStartPending()
-    {
-        if (!startPending || game == null || !isLoaded || provider.Width <= 0 || provider.Height <= 0)
-            return;
-
-        startPending = false;
-        provider.SizeChanged -= OnProviderSizeChangedForStart;
-        StartGameThread(game);
-    }
-
-    private void StartGameThread(Game game)
-    {
-        game.TreatNotFocusedLikeMinimized = false;
-        game.WindowMinimumUpdateRate.SetMaxFrequency(60);
-        game.GraphicsDeviceManager.PreferredBackBufferWidth = provider.Width;
-        game.GraphicsDeviceManager.PreferredBackBufferHeight = provider.Height;
-
-        game.GameInitialized += OnGameInitialized;
-        game.FrameStarting += OnFrameStarting;
-
-        var context = new GameContextWinUI3(provider, provider.Width, provider.Height)
-        {
-            InitializeDatabase = InitializeDatabase,
-        };
-        var thread = new Thread(() => RunGame(game, context))
-        {
-            IsBackground = true,
-            Name = "Stride WinUI 3 game",
-        };
-        gameThread = thread;
-        thread.Start();
-        GameStarted?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void OnGameInitialized(object sender, EventArgs e)
-    {
-        if (sender is Game runningGame && runningGame.Input != null)
-            inputBridge.Attach(runningGame.Input);
-    }
-
-    private void OnFrameStarting(object sender, EventArgs e)
-    {
-        inputBridge.Apply();
-    }
-
-    private void RunGame(Game game, GameContext context)
-    {
-        Exception error = null;
-        try
-        {
-            game.Run(context);
-        }
-        catch (Exception e)
-        {
-            error = e;
-            LastError = e;
-        }
-        finally
-        {
-            game.GameInitialized -= OnGameInitialized;
-            game.FrameStarting -= OnFrameStarting;
-            try
-            {
-                game.Dispose();
-            }
-            catch (Exception e)
-            {
-                error ??= e;
-                LastError ??= e;
-            }
-
-            var reportedError = error;
-            DispatcherQueue.TryEnqueue(() => OnGameEnded(game, reportedError));
-        }
-    }
-
-    private void OnGameEnded(Game game, Exception error)
-    {
-        if (!ReferenceEquals(this.game, game))
-            return;
-
-        this.game = null;
-        gameThread = null;
-        inputBridge.Detach();
-
-        if (error != null)
-            GameFaulted?.Invoke(this, error);
-        if (!disposed)
-            GameStopped?.Invoke(this, EventArgs.Empty);
+        host.Stop();
     }
 }

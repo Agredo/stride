@@ -7,7 +7,6 @@ using Stride.Core.Mathematics;
 using Stride.Engine;
 using Stride.Games;
 using Stride.Graphics;
-using Stride.Input;
 using Stride.Rendering;
 using Stride.Rendering.Colors;
 using Stride.Rendering.Compositing;
@@ -150,9 +149,6 @@ public abstract class EmbeddedSceneGame : Game
         base.Update(gameTime);
 
         UpdateSceneContent(gameTime);
-
-        if (Input.IsKeyDown(Keys.Escape))
-            Exit();
     }
 
     /// <inheritdoc/>

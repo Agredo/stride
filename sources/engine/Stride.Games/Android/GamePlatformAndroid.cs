@@ -144,36 +144,7 @@ namespace Stride.Games
 
         public override List<GraphicsDeviceInformation> FindBestDevices(GameGraphicsParameters preferredParameters)
         {
-            if (gameWindow is GameWindowNativeSurface nativeSurfaceWindow)
-            {
-                var graphicsAdapter = GraphicsAdapterFactory.DefaultAdapter;
-                var graphicsDeviceInfos = new List<GraphicsDeviceInformation>();
-                var preferredGraphicsProfiles = preferredParameters.PreferredGraphicsProfile;
-                var size = nativeSurfaceWindow.ClientBounds.Size;
-                foreach (var featureLevel in preferredGraphicsProfiles)
-                {
-                    if (graphicsAdapter.IsProfileSupported(featureLevel))
-                    {
-                        var deviceInfo = new GraphicsDeviceInformation
-                        {
-                            Adapter = graphicsAdapter,
-                            GraphicsProfile = featureLevel,
-                            PresentationParameters = new PresentationParameters(size.Width, size.Height, nativeSurfaceWindow.NativeWindow)
-                            {
-                                BackBufferFormat = preferredParameters.PreferredBackBufferFormat,
-                                DepthStencilFormat = preferredParameters.PreferredDepthStencilFormat,
-                            }
-                        };
-                        graphicsDeviceInfos.Add(deviceInfo);
-                        break;
-                    }
-                }
-
-                return graphicsDeviceInfos;
-            }
-
-            var gameWindowAndroid = gameWindow as GameWindowSDL;
-            if (gameWindowAndroid != null)
+            if (gameWindow is GameWindowSDL or GameWindowNativeSurface)
             {
                 var graphicsAdapter = GraphicsAdapterFactory.DefaultAdapter;
                 var graphicsDeviceInfos = new List<GraphicsDeviceInformation>();
@@ -184,13 +155,13 @@ namespace Stride.Games
                     if (graphicsAdapter.IsProfileSupported(featureLevel))
                     {
                         // Swapchain sizes are in pixels; formats stay caller-preferred (negotiated at swapchain creation).
-                        var drawableSize = gameWindowAndroid.DrawableSize;
+                        var drawableSize = gameWindow is GameWindowSDL sdlWindow ? sdlWindow.DrawableSize : gameWindow.ClientBounds.Size;
                         var deviceInfo = new GraphicsDeviceInformation
                         {
                             Adapter = GraphicsAdapterFactory.DefaultAdapter,
                             GraphicsProfile = featureLevel,
                             PresentationParameters = new PresentationParameters(drawableSize.Width, drawableSize.Height,
-                                gameWindowAndroid.NativeWindow)
+                                gameWindow.NativeWindow)
                             {
                                 BackBufferFormat = preferredParameters.PreferredBackBufferFormat,
                                 DepthStencilFormat = preferredParameters.PreferredDepthStencilFormat,

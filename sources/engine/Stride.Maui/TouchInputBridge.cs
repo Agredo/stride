@@ -5,69 +5,72 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Stride.Core.Mathematics;
+using Stride.Embedding;
 using Stride.Input;
 
 namespace Stride.Maui;
 
 /// <summary>
-/// Translates native touch events into Stride pointer and mouse input.
+/// Gives the touches of a native view to its game: each finger is a pointer, and the first finger also drives the left mouse button.
 /// </summary>
-internal sealed class TouchInputBridge : IDisposable
+/// <remarks>
+/// The view queues the touches on its UI thread, with normalized positions.
+/// </remarks>
+internal sealed class TouchInputBridge : IGameHostInput
 {
     private readonly ConcurrentQueue<TouchEvent> pending = new();
     private readonly Dictionary<int, int> nativeToStridePointer = new();
     private readonly Dictionary<int, Vector2> lastPositions = new();
-#pragma warning disable CA2213 // Owned by InputManager.Sources, which removes and disposes it with the input manager.
+#pragma warning disable CA2213 // Owned by InputManager.Sources, which disposes it with the input manager.
     private InputSourceSimulated? source;
 #pragma warning restore CA2213
-    private InputManager? inputManager;
     private PointerSimulated? pointer;
     private MouseSimulated? mouse;
     private int nextPointerId = 1;
     private int? primaryNativePointerId;
     private bool mouseDown;
+    private volatile bool isAttached;
     private bool disposed;
 
-    public void Attach(InputManager input)
+    /// <inheritdoc/>
+    public void Update(InputManager input)
     {
-        if (source != null)
-            return;
+        if (source == null)
+        {
+            source = new InputSourceSimulated();
+            input.Sources.Add(source);
+            pointer = source.AddPointer();
+            mouse = source.AddMouse();
+            isAttached = true;
+        }
 
-        inputManager = input;
-        source = new InputSourceSimulated();
-        input.Sources.Add(source);
-        pointer = source.AddPointer();
-        mouse = source.AddMouse();
+        Apply();
     }
 
+    /// <inheritdoc/>
     public void Detach()
     {
+        // The input manager disposed the source with the game: don't remove it from this thread.
+        isAttached = false;
         pending.Clear();
         nativeToStridePointer.Clear();
         lastPositions.Clear();
         primaryNativePointerId = null;
         mouseDown = false;
-
-        if (inputManager != null && source != null)
-            inputManager.Sources.Remove(source);
-
-        inputManager = null;
         source = null;
         pointer = null;
         mouse = null;
     }
 
-    public void Down(int nativePointerId, Vector2 position) => pending.Enqueue(new TouchEvent(TouchEventType.Down, nativePointerId, position));
+    public void Down(int nativePointerId, Vector2 position) => Enqueue(new TouchEvent(TouchEventType.Down, nativePointerId, position));
 
-    public void Move(int nativePointerId, Vector2 position) => pending.Enqueue(new TouchEvent(TouchEventType.Move, nativePointerId, position));
+    public void Move(int nativePointerId, Vector2 position) => Enqueue(new TouchEvent(TouchEventType.Move, nativePointerId, position));
 
-    public void Up(int nativePointerId, Vector2 position) => pending.Enqueue(new TouchEvent(TouchEventType.Up, nativePointerId, position));
+    public void Up(int nativePointerId, Vector2 position) => Enqueue(new TouchEvent(TouchEventType.Up, nativePointerId, position));
 
-    public void Cancel(int nativePointerId, Vector2 position) => pending.Enqueue(new TouchEvent(TouchEventType.Cancel, nativePointerId, position));
+    public void CancelAll() => Enqueue(new TouchEvent(TouchEventType.CancelAll, 0, default));
 
-    public void CancelAll() => pending.Enqueue(new TouchEvent(TouchEventType.CancelAll, 0, default));
-
-    public void Apply()
+    private void Apply()
     {
         if (pointer == null || mouse == null)
             return;
@@ -110,8 +113,7 @@ internal sealed class TouchInputBridge : IDisposable
                     break;
 
                 case TouchEventType.Up:
-                case TouchEventType.Cancel:
-                    ReleasePointer(touchEvent.NativePointerId, touchEvent.Position, touchEvent.Type == TouchEventType.Cancel);
+                    ReleasePointer(touchEvent.NativePointerId, touchEvent.Position);
                     break;
 
                 case TouchEventType.CancelAll:
@@ -141,21 +143,25 @@ internal sealed class TouchInputBridge : IDisposable
         Detach();
     }
 
-    private void ReleasePointer(int nativePointerId, Vector2 position, bool canceled)
+    // No game reads the queue before the first Update or after Detach.
+    private void Enqueue(TouchEvent touchEvent)
+    {
+        if (isAttached)
+            pending.Enqueue(touchEvent);
+    }
+
+    private void ReleasePointer(int nativePointerId, Vector2 position)
     {
         if (nativeToStridePointer.Remove(nativePointerId, out var stridePointerId))
         {
-            if (canceled)
-                pointer?.CancelPointer(position, stridePointerId);
-            else
-                pointer?.ReleasePointer(position, stridePointerId);
+            pointer!.ReleasePointer(position, stridePointerId);
             lastPositions.Remove(stridePointerId);
         }
 
         if (primaryNativePointerId == nativePointerId)
         {
             if (mouseDown)
-                mouse?.SimulateMouseUp(MouseButton.Left);
+                mouse!.SimulateMouseUp(MouseButton.Left);
             mouseDown = false;
             primaryNativePointerId = null;
         }
@@ -166,7 +172,6 @@ internal sealed class TouchInputBridge : IDisposable
         Down,
         Move,
         Up,
-        Cancel,
         CancelAll,
     }
 

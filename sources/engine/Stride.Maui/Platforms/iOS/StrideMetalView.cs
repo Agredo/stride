@@ -8,8 +8,10 @@ using System.Threading;
 using CoreAnimation;
 using CoreGraphics;
 using Foundation;
+using Microsoft.Maui.ApplicationModel;
 using ObjCRuntime;
 using Stride.Core.Mathematics;
+using Stride.Embedding;
 using Stride.Engine;
 using Stride.Games;
 using Stride.Graphics;
@@ -20,23 +22,25 @@ namespace Stride.Maui.Platforms.iOS;
 /// <summary>
 /// An iOS <see cref="UIView"/> backed by a <see cref="CAMetalLayer"/> that hosts a Stride <see cref="Game"/>.
 /// </summary>
+/// <remarks>
+/// The game runs on a thread of its own. Call the members on the main thread.
+/// </remarks>
 [Register(nameof(StrideMetalView))]
-public sealed class StrideMetalView : UIView, INativeSurfaceProvider
+public sealed class StrideMetalView : UIView, INativeSurfaceProvider, IGameHostView
 {
     private readonly TouchInputBridge inputBridge = new();
+    private readonly GameHost host;
     private readonly Dictionary<IntPtr, int> touchIds = new();
     private readonly CAMetalLayer metalLayer;
-    private int nextTouchId = 1;
     private readonly IntPtr layerHandle;
+    private int nextTouchId = 1;
     private int surfaceWidth;
     private int surfaceHeight;
     private volatile bool isVisible;
     private volatile bool isFocused;
-    private Game? game;
-    private Thread? gameThread;
-    private bool startPending;
-    private bool disposed;
-    private Exception? lastError;
+    private bool isAppActive = true;
+    private NSObject? willResignActiveObserver;
+    private NSObject? didBecomeActiveObserver;
     private EventHandler? sizeChanged;
     private EventHandler? focusChanged;
 
@@ -45,6 +49,11 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
     /// </summary>
     public StrideMetalView()
     {
+        host = new GameHost(this, inputBridge);
+        host.GameStarted += (_, e) => GameStarted?.Invoke(this, e);
+        host.GameStopped += (_, e) => GameStopped?.Invoke(this, e);
+        host.GameFaulted += (_, error) => GameFaulted?.Invoke(this, error);
+
         Opaque = true;
         MultipleTouchEnabled = true;
         UserInteractionEnabled = true;
@@ -57,43 +66,71 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
     }
 
     /// <summary>
-    /// Occurs on the UI thread when the game thread starts.
+    /// Occurs on the main thread when the game thread starts.
     /// </summary>
     public event EventHandler? GameStarted;
 
     /// <summary>
-    /// Occurs on the UI thread when the game has stopped.
+    /// Occurs on the main thread when the game has stopped.
     /// </summary>
     public event EventHandler? GameStopped;
 
     /// <summary>
-    /// Occurs on the UI thread when the game ended with an exception.
+    /// Occurs on the main thread when the game ended with an exception, before <see cref="GameStopped"/>.
     /// </summary>
     public event EventHandler<Exception>? GameFaulted;
 
     /// <summary>
-    /// Gets a value indicating whether a game is currently running.
+    /// Gets a value indicating whether the game thread is running.
     /// </summary>
-    public bool IsRunning => gameThread is { IsAlive: true };
+    public bool IsRunning => host.IsRunning;
 
     /// <summary>
-    /// Gets the game currently hosted by the view, or <see langword="null"/>.
+    /// Gets the game the view hosts, or <see langword="null"/>.
     /// </summary>
-    public Game? CurrentGame => game;
+    public Game? CurrentGame => host.CurrentGame;
 
     /// <summary>
-    /// Gets the last exception that stopped the game, or <see langword="null"/>.
+    /// Gets the exception that stopped the last game, or <see langword="null"/>.
     /// </summary>
-    public Exception? LastError => lastError;
+    public Exception? LastError => host.LastError;
 
     /// <summary>
-    /// Gets or sets whether the game initializes the asset database.
+    /// Gets or sets a value indicating whether the next game started in the view initializes the asset database.
     /// </summary>
-    public bool InitializeDatabase { get; set; } = true;
+    public bool InitializeDatabase
+    {
+        get => host.InitializeDatabase;
+        set => host.InitializeDatabase = value;
+    }
 
-    int INativeSurfaceProvider.Width => Volatile.Read(ref surfaceWidth);
+    /// <inheritdoc/>
+    public override bool Hidden
+    {
+        get => base.Hidden;
+        set
+        {
+            base.Hidden = value;
+            UpdateVisibility();
+            host.TryStartPending();
+        }
+    }
 
-    int INativeSurfaceProvider.Height => Volatile.Read(ref surfaceHeight);
+    /// <inheritdoc/>
+    public override nfloat Alpha
+    {
+        get => base.Alpha;
+        set
+        {
+            base.Alpha = value;
+            UpdateVisibility();
+            host.TryStartPending();
+        }
+    }
+
+    int INativeSurfaceProvider.Width => SurfaceWidth;
+
+    int INativeSurfaceProvider.Height => SurfaceHeight;
 
     IntPtr INativeSurfaceProvider.NativeSurface => layerHandle;
 
@@ -113,47 +150,34 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         remove => focusChanged -= value;
     }
 
+    bool IGameHostView.CanStartGame => isVisible;
+
+    int IGameHostView.PixelWidth => SurfaceWidth;
+
+    int IGameHostView.PixelHeight => SurfaceHeight;
+
+    string IGameHostView.GameThreadName => "Stride MAUI iOS game";
+
+    private int SurfaceWidth => Volatile.Read(ref surfaceWidth);
+
+    private int SurfaceHeight => Volatile.Read(ref surfaceHeight);
+
+    /// <summary>
+    /// Gets the class of the layer that backs the view: a <see cref="CAMetalLayer"/>.
+    /// </summary>
     [Export("layerClass")]
     public static Class LayerClass() => new Class(typeof(CAMetalLayer));
 
     /// <summary>
-    /// Starts the given game in the view.
+    /// Starts the game once the view is visible, in a window, and has a size.
     /// </summary>
-    /// <param name="game">The game to run. The view owns and disposes it when it stops.</param>
-    public void Start(Game game)
-    {
-        ArgumentNullException.ThrowIfNull(game);
-        if (disposed)
-            throw new ObjectDisposedException(nameof(StrideMetalView));
-        if (this.game != null)
-            throw new InvalidOperationException("A game is already running in this view.");
-
-        this.game = game;
-        startPending = true;
-        TryStartPending();
-    }
+    /// <param name="game">The game to run. The view owns it from now on, and disposes it when it stops.</param>
+    public void Start(Game game) => host.Start(game);
 
     /// <summary>
-    /// Stops the running game.
+    /// Stops the game. A running game stops at its next update, and <see cref="GameStopped"/> occurs once it has.
     /// </summary>
-    public void Stop()
-    {
-        startPending = false;
-
-        if (game == null)
-            return;
-
-        if (gameThread == null)
-        {
-            var pendingGame = game;
-            game = null;
-            pendingGame.Dispose();
-            GameStopped?.Invoke(this, EventArgs.Empty);
-            return;
-        }
-
-        game.Exit();
-    }
+    public void Stop() => host.Stop();
 
     /// <inheritdoc/>
     public override void LayoutSubviews()
@@ -163,22 +187,15 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         var scale = (double)ContentScaleFactor;
         var width = (int)Math.Round((double)Bounds.Width * scale);
         var height = (int)Math.Round((double)Bounds.Height * scale);
-        if (width <= 0 || height <= 0)
-            return;
+        if (width > 0 && height > 0)
+        {
+            metalLayer.ContentsScale = ContentScaleFactor;
+            metalLayer.DrawableSize = new CGSize(width, height);
+            UpdateSurfaceSize(width, height);
+        }
 
-        metalLayer.ContentsScale = ContentScaleFactor;
-        metalLayer.DrawableSize = new CGSize(width, height);
-        UpdateSurfaceSize(width, height);
         UpdateVisibility();
-        TryStartPending();
-    }
-
-    /// <inheritdoc/>
-    public override void MovedToWindow()
-    {
-        base.MovedToWindow();
-        UpdateVisibility();
-        TryStartPending();
+        host.TryStartPending();
     }
 
     /// <inheritdoc/>
@@ -189,8 +206,21 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
         {
             touchIds.Clear();
             inputBridge.CancelAll();
+            isVisible = false;
         }
+    }
+
+    /// <inheritdoc/>
+    public override void MovedToWindow()
+    {
+        base.MovedToWindow();
+        if (Window != null)
+            ObserveAppState();
+        else
+            StopObservingAppState();
+
         UpdateVisibility();
+        host.TryStartPending();
     }
 
     /// <inheritdoc/>
@@ -225,15 +255,24 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
     /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
-        if (disposed)
+        // A finalized view has no game: the game thread would keep it alive
+        if (!disposing)
+        {
+            base.Dispose(false);
+            return;
+        }
+
+        if (host.IsDisposed)
             return;
 
-        disposed = true;
+        StopObservingAppState();
         touchIds.Clear();
-        Stop();
-        inputBridge.Dispose();
-        base.Dispose(disposing);
+        host.Dispose(() => base.Dispose(true));
     }
+
+    GameContext IGameHostView.CreateGameContext(int width, int height) => new GameContextNativeSurface(this, width, height);
+
+    void IGameHostView.PostToUIThread(Action action) => MainThread.BeginInvokeOnMainThread(action);
 
     private void HandleTouches(NSSet touches, TouchPhase phase)
     {
@@ -275,112 +314,50 @@ public sealed class StrideMetalView : UIView, INativeSurfaceProvider
 
     private void UpdateSurfaceSize(int width, int height)
     {
-        var changed = width != Volatile.Read(ref surfaceWidth) || height != Volatile.Read(ref surfaceHeight);
+        var changed = width != SurfaceWidth || height != SurfaceHeight;
         Volatile.Write(ref surfaceWidth, width);
         Volatile.Write(ref surfaceHeight, height);
         if (changed)
-        {
             sizeChanged?.Invoke(this, EventArgs.Empty);
-            TryStartPending();
-        }
+    }
+
+    // iOS ends an app that submits GPU work in the background: the game doesn't draw while the app is inactive.
+    // Observed only while the view is in a window, so the notification center doesn't keep it alive.
+    private void ObserveAppState()
+    {
+        if (willResignActiveObserver != null)
+            return;
+
+        isAppActive = UIApplication.SharedApplication.ApplicationState == UIApplicationState.Active;
+        willResignActiveObserver = UIApplication.Notifications.ObserveWillResignActive((_, _) => SetAppActive(false));
+        didBecomeActiveObserver = UIApplication.Notifications.ObserveDidBecomeActive((_, _) => SetAppActive(true));
+    }
+
+    private void StopObservingAppState()
+    {
+        willResignActiveObserver?.Dispose();
+        willResignActiveObserver = null;
+        didBecomeActiveObserver?.Dispose();
+        didBecomeActiveObserver = null;
+    }
+
+    private void SetAppActive(bool active)
+    {
+        isAppActive = active;
+        UpdateVisibility();
+        host.TryStartPending();
     }
 
     private void UpdateVisibility()
     {
-        isVisible = Window != null
+        isVisible = isAppActive
+            && Window != null
             && !Hidden
             && Alpha > 0
-            && Volatile.Read(ref surfaceWidth) > 0
-            && Volatile.Read(ref surfaceHeight) > 0;
-    }
-
-    private void TryStartPending()
-    {
-        if (!startPending || game == null || !isVisible || Volatile.Read(ref surfaceWidth) <= 0 || Volatile.Read(ref surfaceHeight) <= 0)
-            return;
-
-        startPending = false;
-        StartGameThread(game);
-    }
-
-    private void StartGameThread(Game runningGame)
-    {
-        runningGame.TreatNotFocusedLikeMinimized = false;
-        runningGame.WindowMinimumUpdateRate.SetMaxFrequency(60);
-        runningGame.GraphicsDeviceManager.PreferredBackBufferWidth = Volatile.Read(ref surfaceWidth);
-        runningGame.GraphicsDeviceManager.PreferredBackBufferHeight = Volatile.Read(ref surfaceHeight);
-
-        runningGame.GameInitialized += OnGameInitialized;
-        runningGame.FrameStarting += OnFrameStarting;
-
-        var context = new GameContextNativeSurface(this, Volatile.Read(ref surfaceWidth), Volatile.Read(ref surfaceHeight))
-        {
-            InitializeDatabase = InitializeDatabase,
-        };
-        var thread = new Thread(() => RunGame(runningGame, context))
-        {
-            IsBackground = true,
-            Name = "Stride MAUI iOS game",
-        };
-        gameThread = thread;
-        thread.Start();
-        GameStarted?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void OnGameInitialized(object? sender, EventArgs e)
-    {
-        if (sender is Game runningGame && runningGame.Input != null)
-            inputBridge.Attach(runningGame.Input);
-    }
-
-    private void OnFrameStarting(object? sender, EventArgs e)
-    {
-        inputBridge.Apply();
-    }
-
-    private void RunGame(Game runningGame, GameContext context)
-    {
-        Exception? error = null;
-        try
-        {
-            runningGame.Run(context);
-        }
-        catch (Exception e)
-        {
-            error = e;
-        }
-        finally
-        {
-            runningGame.GameInitialized -= OnGameInitialized;
-            runningGame.FrameStarting -= OnFrameStarting;
-            try
-            {
-                runningGame.Dispose();
-            }
-            catch (Exception e)
-            {
-                error ??= e;
-            }
-
-            var reportedError = error;
-            InvokeOnMainThread(() => OnGameEnded(runningGame, reportedError));
-        }
-    }
-
-    private void OnGameEnded(Game runningGame, Exception? error)
-    {
-        if (!ReferenceEquals(game, runningGame))
-            return;
-
-        game = null;
-        gameThread = null;
-        lastError = error;
-        inputBridge.Detach();
-
-        if (error != null)
-            GameFaulted?.Invoke(this, error);
-        if (!disposed)
-            GameStopped?.Invoke(this, EventArgs.Empty);
+            && Bounds.Width > 0
+            && Bounds.Height > 0
+            && SurfaceWidth > 0
+            && SurfaceHeight > 0;
     }
 
     private enum TouchPhase

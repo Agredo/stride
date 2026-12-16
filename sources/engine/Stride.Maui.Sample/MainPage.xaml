@@ -6,7 +6,7 @@
     xmlns:stride="clr-namespace:Stride.Maui;assembly=Stride.Maui"
     Title="Stride MAUI Sample">
     <Grid ColumnDefinitions="*,280">
-        <stride:StrideView x:Name="Stride" Grid.Column="0" />
+        <stride:StrideView x:Name="GameView" Grid.Column="0" />
         <ScrollView Grid.Column="1">
             <VerticalStackLayout Padding="12" Spacing="8">
                 <Label Text="Stride Sphere in .NET MAUI" FontSize="18" FontAttributes="Bold" />

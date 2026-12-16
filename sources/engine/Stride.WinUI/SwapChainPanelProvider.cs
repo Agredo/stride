@@ -33,7 +33,11 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
     private float compositionScaleY = 1f;
     private volatile bool isFocused;
     private volatile bool isVisible;
-    private bool disposed;
+    private volatile bool disposed;
+    private bool isPanelLoaded;
+
+    // A swap chain set before the panel is loaded, with a reference of its own, until the panel takes it
+    private IntPtr pendingSwapChain;
 
     public SwapChainPanelProvider(StrideView view, SwapChainPanel panel)
     {
@@ -56,9 +60,9 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
 
     public int Height => Volatile.Read(ref height);
 
-    public float CompositionScaleX => compositionScaleX;
+    public float CompositionScaleX => Volatile.Read(ref compositionScaleX);
 
-    public float CompositionScaleY => compositionScaleY;
+    public float CompositionScaleY => Volatile.Read(ref compositionScaleY);
 
     public bool IsFocused => isFocused;
 
@@ -116,6 +120,7 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
             return;
 
         disposed = true;
+        isVisible = false;
         panel.SizeChanged -= OnPanelSizeChanged;
         panel.CompositionScaleChanged -= OnPanelCompositionScaleChanged;
         panel.Loaded -= OnPanelLoaded;
@@ -123,13 +128,30 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
         view.GotFocus -= OnViewGotFocus;
         view.LostFocus -= OnViewLostFocus;
         view.SizeChanged -= OnViewSizeChanged;
+        ReleasePendingSwapChain();
     }
 
     private void SetSwapChainCore(IntPtr swapChain)
     {
+        ReleasePendingSwapChain();
         if (disposed)
             return;
 
+        if (!isPanelLoaded)
+        {
+            if (swapChain != IntPtr.Zero)
+            {
+                Marshal.AddRef(swapChain);
+                pendingSwapChain = swapChain;
+            }
+            return;
+        }
+
+        AttachSwapChain(swapChain);
+    }
+
+    private void AttachSwapChain(IntPtr swapChain)
+    {
         var panelNative = panel.As<ISwapChainPanelNative>();
         var result = panelNative.SetSwapChain(swapChain);
         if (result < 0)
@@ -147,14 +169,14 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
 
         var newWidth = (int)Math.Round(panel.ActualWidth * scaleX);
         var newHeight = (int)Math.Round(panel.ActualHeight * scaleY);
-        var visible = newWidth > 0 && newHeight > 0 && panel.Visibility == Visibility.Visible && view.Visibility == Visibility.Visible;
+        var visible = isPanelLoaded && newWidth > 0 && newHeight > 0 && panel.Visibility == Visibility.Visible && view.Visibility == Visibility.Visible;
         var sizeChanged = newWidth != Volatile.Read(ref width)
             || newHeight != Volatile.Read(ref height)
-            || scaleX != compositionScaleX
-            || scaleY != compositionScaleY;
+            || scaleX != Volatile.Read(ref compositionScaleX)
+            || scaleY != Volatile.Read(ref compositionScaleY);
 
-        compositionScaleX = scaleX;
-        compositionScaleY = scaleY;
+        Volatile.Write(ref compositionScaleX, scaleX);
+        Volatile.Write(ref compositionScaleY, scaleY);
         Volatile.Write(ref width, newWidth);
         Volatile.Write(ref height, newHeight);
         isVisible = visible;
@@ -169,11 +191,38 @@ internal sealed class SwapChainPanelProvider : ISwapChainPanelProvider
 
     private void OnPanelCompositionScaleChanged(SwapChainPanel sender, object args) => UpdateSnapshot(true);
 
-    private void OnPanelLoaded(object sender, RoutedEventArgs e) => UpdateSnapshot(true);
+    private void OnPanelLoaded(object sender, RoutedEventArgs e)
+    {
+        isPanelLoaded = true;
+        if (pendingSwapChain != IntPtr.Zero)
+        {
+            var swapChain = pendingSwapChain;
+            pendingSwapChain = IntPtr.Zero;
+            try
+            {
+                AttachSwapChain(swapChain);
+            }
+            finally
+            {
+                Marshal.Release(swapChain);
+            }
+        }
+
+        UpdateSnapshot(true);
+    }
+
+    private void ReleasePendingSwapChain()
+    {
+        if (pendingSwapChain == IntPtr.Zero)
+            return;
+
+        Marshal.Release(pendingSwapChain);
+        pendingSwapChain = IntPtr.Zero;
+    }
 
     private void OnPanelUnloaded(object sender, RoutedEventArgs e)
     {
-        isVisible = false;
+        isPanelLoaded = false;
         UpdateSnapshot(true);
     }
 

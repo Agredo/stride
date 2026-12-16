@@ -135,16 +135,6 @@ namespace Stride.Games
         /// </summary>
         public event EventHandler<EventArgs> WindowCreated;
 
-        /// <summary>
-        /// Occurs on the game thread after the game's systems are initialized and the device is created, before the first frame.
-        /// </summary>
-        public event EventHandler GameInitialized;
-
-        /// <summary>
-        /// Occurs on the game thread at the start of each frame, before the game's systems update.
-        /// </summary>
-        public event EventHandler FrameStarting;
-
         public event EventHandler<GameUnhandledExceptionEventArgs> UnhandledException;
 
         #endregion
@@ -402,8 +392,6 @@ namespace Stride.Games
 
                     // Setup the graphics device if it was not already setup.
                     SetupGraphicsDeviceEvents();
-
-                    GameInitialized?.Invoke(this, EventArgs.Empty);
 
                     // Drain pending GPU work before the window is destroyed: a queued flip-model
                     // Present can only complete while its window is alive, and the device is
@@ -693,8 +681,6 @@ namespace Stride.Games
             TimeSpan totalElapsedTime = TimeSpan.Zero;
             try
             {
-                FrameStarting?.Invoke(this, EventArgs.Empty);
-
                 beginDrawSuccessful = BeginDraw();
 
                 // Reset the time of the next frame

@@ -25,7 +25,7 @@ The `Stride.Core.CompilerServices` is linked to `Stride.Core`, the diagnostic An
 
 ## Shader compiler (SDSL)
 
-The shader compiler reports `SDSLxxxx` codes when it compiles a shader class (`.sdsl`) or builds an effect: in the asset build, in Game Studio and at run time.
+The shader compiler reports `SDSLxxxx` codes when it compiles a shader class (`.sdsl`) or builds an effect: in the asset build, in Game Studio and at run time. The build of a project with shaders also reports some when it generates their parameter keys.
 
 - [SDSL0051](SDSL0051.md): code that ends before the closing brace of a shader, namespace, `cbuffer`, `rgroup`, block or `switch`
 - [SDSL0101](SDSL0101.md): a local variable declared twice in the same block
@@ -43,6 +43,19 @@ The shader compiler reports `SDSLxxxx` codes when it compiles a shader class (`.
 - [SDSL0318](SDSL0318.md): an `[unroll]` count that is not a constant integer greater than 0
 - [SDSL0319](SDSL0319.md): `sampler` or `Sampler` as a type, in place of `SamplerState`
 - [SDSL0320](SDSL0320.md): a `bool` in a typed buffer, such as `Buffer<bool>`
+- [SDSL0321](SDSL0321.md): the initial value of a static that reads what is not set before it, or calls a method a shader can override
+- [SDSL0322](SDSL0322.md): the initial value of a static that writes, reads streams or does what only a pixel shader does
+- [SDSL0323](SDSL0323.md): a constant whose value reads a member
+- [SDSL0324](SDSL0324.md): a `typedef` outside a shader, in a method, with `const`, `row_major`, `column_major` or `struct`, or of a shader
+- [SDSL0325](SDSL0325.md): a `typedef` whose name is already the name of a type
+- [SDSL0326](SDSL0326.md): a member whose type has no C# type, such as a `float3x3`, which gets no parameter key
+- [SDSL0327](SDSL0327.md): a composition or a member whose type is a shader with generic arguments, such as `compose Blur<8> Filter;`
+
+## Assets in Game Studio
+
+Game Studio logs these warnings about the assets of a project when it opens the project and when assets are added to it. The name of each page is the code of its message, `AssetLogMessage.MessageCode`.
+
+- [BaseNotFound](BaseNotFound.md): an asset, or some of its parts, whose base (archetype, prefab or UI library) is not in the project
 
 ## References
 

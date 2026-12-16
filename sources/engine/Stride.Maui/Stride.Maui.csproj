@@ -19,6 +19,9 @@
     <Compile Include="..\..\shared\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>
+    <Compile Include="..\..\shared\Stride.Embedding\GameHost.cs" Link="Shared\GameHost.cs" />
+    <Compile Include="..\..\shared\Stride.Embedding\IGameHostInput.cs" Link="Shared\IGameHostInput.cs" />
+    <Compile Include="..\..\shared\Stride.Embedding\IGameHostView.cs" Link="Shared\IGameHostView.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Maui.Controls" />

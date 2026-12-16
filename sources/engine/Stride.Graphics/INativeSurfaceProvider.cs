@@ -8,6 +8,9 @@ namespace Stride.Graphics;
 /// <summary>
 /// Provides the native surface a game renders into when it is hosted in a platform view.
 /// </summary>
+/// <remarks>
+/// The game thread reads the properties, while size and focus changes raise the events on the UI thread.
+/// </remarks>
 public interface INativeSurfaceProvider
 {
     /// <summary>

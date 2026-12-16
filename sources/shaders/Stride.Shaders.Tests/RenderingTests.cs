@@ -4,6 +4,7 @@ using CommunityToolkit.HighPerformance.Buffers;
 using Silk.NET.SPIRV;
 using Silk.NET.SPIRV.Cross;
 using System.Buffers.Binary;
+using Stride.Shaders.Compiler;
 using Stride.Shaders.Compilers;
 using Stride.Shaders.Compilers.SDSL;
 using Stride.Shaders.Parsing;
@@ -44,13 +45,12 @@ public partial class RenderingTests
         ? [RendererBackend.Direct3D11, RendererBackend.Vulkan]
         : [RendererBackend.Vulkan];
 
-    private static ShaderMixer.Options GetMixerOptions(RendererBackend backend) => backend switch
+    private static ShaderMixer.Options GetMixerOptions(RendererBackend backend) => EffectCompiler.GetMixerOptions(backend switch
     {
-        // Same per-platform choices as EffectCompiler
-        RendererBackend.Direct3D11 => new ShaderMixer.Options(ResourcesRegisterSeparate: true),
-        RendererBackend.Vulkan => new ShaderMixer.Options(ResourcesRegisterSeparate: false, StripGoogleUserType: true, Direct3DStructuredBufferLayout: true),
+        RendererBackend.Direct3D11 => GraphicsPlatform.Direct3D11,
+        RendererBackend.Vulkan => GraphicsPlatform.Vulkan,
         _ => throw new NotSupportedException(),
-    };
+    });
 
     private static void SkipUnlessBackendAvailable(RendererBackend backend)
     {
@@ -333,15 +333,22 @@ public partial class RenderingTests
             var codeVS = entryPoints.Any(x => x.ExecutionModel == ExecutionModel.Vertex)
                 ? translator.Translate(Backend.Hlsl, entryPoints.First(x => x.ExecutionModel == ExecutionModel.Vertex))
                 : null;
+            var codeGS = entryPoints.Any(x => x.ExecutionModel == ExecutionModel.Geometry)
+                ? translator.Translate(Backend.Hlsl, entryPoints.First(x => x.ExecutionModel == ExecutionModel.Geometry))
+                : null;
 
             if (codeVS != null)
                 Console.WriteLine(codeVS);
+            if (codeGS != null)
+                Console.WriteLine(codeGS);
             if (codePS != null)
                 Console.WriteLine(codePS);
 
             var d3d11Renderer = new D3D11FrameRenderer((uint)width, (uint)height);
             if (codeVS != null)
                 d3d11Renderer.VertexShaderSource = codeVS;
+            if (codeGS != null)
+                d3d11Renderer.GeometryShaderSource = codeGS;
             if (codePS != null)
                 d3d11Renderer.PixelShaderSource = codePS;
             renderer = d3d11Renderer;

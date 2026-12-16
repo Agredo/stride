@@ -652,6 +652,10 @@ public abstract partial class IdentifierBase(string name, TextLocation info) : L
         if (ResolvedSymbol is null)
             throw new InvalidOperationException($"{this} could not resolve symbol");
 
+        // Before the import: a member of the shader being compiled may not be compiled yet
+        if (constantOnly && ResolvedSymbol.Id.Kind == SymbolKind.Variable)
+            throw new NotConstantExpressionException($"'{Name}' is not a compile-time constant");
+
         var symbol = ShaderDefinition.ImportSymbol(table, context, ResolvedSymbol);
 
         // A shader name used as qualifier (LuminanceUtils.Luma(x)) reads no instance state; the member it qualifies is tracked by the accessor.
@@ -1000,7 +1004,7 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
                 table.DeclaredTypes.Add(fullTypeName, bufferType);
                 symbolType = bufferType;
             }
-            else if (Generics.Count == 1 && SymbolType.TryGetBufferType(Name, (TypeName)Generics[0], out var genericBufferType))
+            else if (Generics.Count == 1 && Generics[0] is TypeName genericType && SymbolType.TryGetBufferType(Name, genericType, out var genericBufferType))
             {
                 table.DeclaredTypes.Add(fullTypeName, genericBufferType);
                 symbolType = genericBufferType;

@@ -335,6 +335,9 @@ namespace Stride.Graphics
             IsProfilingSupported = true;
 
             creationFlags = (CreateDeviceFlag) deviceCreationFlags;
+            // A WinUI 3 SwapChainPanel presents through DirectComposition, which needs a BGRA-capable device.
+            if (windowHandle is WindowHandle { Context: Stride.Games.AppContextType.WinUI3 })
+                creationFlags |= CreateDeviceFlag.BgraSupport;
 
             var d3d11 = D3D11.GetApi(window: null);
 
@@ -368,6 +371,16 @@ namespace Stride.Graphics
                 HResult result = d3d11.CreateDevice(adapter, D3DDriverType.Unknown, Software: 0, (uint) creationFlags,
                                                     in featureLevel, FeatureLevels: 1, D3D11.SdkVersion,
                                                     ref device, ref usedFeatureLevel, ref deviceContext);
+
+                // Without Windows' "Graphics Tools" feature there is no debug layer: go on without it, as the other APIs do
+                if (result.Value == ErrorSdkComponentMissing && creationFlags.HasFlag(CreateDeviceFlag.Debug))
+                {
+                    Log.Warning("[D3D11] The debug layer is not installed (Windows optional feature \"Graphics Tools\"): creating the device without it");
+                    creationFlags &= ~CreateDeviceFlag.Debug;
+                    IsDebugMode = false;
+                    index--;
+                    continue;
+                }
                 if (result.IsFailure)
                 {
                     if (index == graphicsProfiles.Length - 1)

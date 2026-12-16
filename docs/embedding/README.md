@@ -1,62 +1,54 @@
 # Embedding Stride in a UI application
 
-Stride normally creates and owns its window. An embedding host instead gives Stride a surface inside a UI control. This lets a game run as part of a WinUI 3 or .NET MAUI page while the page keeps its own layout, controls and scene code.
+Stride normally creates and owns its window. An embedding host gives Stride a surface inside a UI control instead, so a game runs as part of a page while the page keeps its own layout and controls.
 
 ## WinUI 3
 
-The WinUI 3 host is `Stride.WinUI.StrideView`, a `UserControl` that wraps a `SwapChainPanel`.
+`Stride.WinUI.StrideView` is a `UserControl` that wraps a `SwapChainPanel`.
 
 ```xml
 <winui:StrideView x:Name="StrideView" />
 ```
 
 ```csharp
-var game = new MyGame();
-StrideView.Start(game);
+StrideView.Start(new MyGame());
 ```
 
-The application defines its own `Game` subclass. `Game.BuildSceneContent` (or `LoadContent`) is the place to create procedural models, add entities and load assets such as `Content.Load<Model>(...)`. The game object stays owned by the application code until `Start` hands it to the view; the view owns and disposes it when it stops.
+The application defines its own `Game` subclass and builds its scene there, for example in `LoadContent`. `Start` hands the game to the view, which owns it from then on: stopping the game disposes it, so starting again needs a new `Game` instance. The view starts the game when it is loaded and has a non-zero size, and stops it when it is unloaded.
 
-`StrideView` keeps the game loop on a background game thread. It starts the game when the control is loaded and has a non-zero drawable size, and it forwards resizes and focus changes through `ISwapChainPanelProvider`. `GameContextWinUI3` and `GameWindowWinUI3` connect that provider to the D3D11/D3D12 swap chain. `WinUIInputBridge` turns pointer and keyboard events into a simulated Stride input source, applied at the start of each frame through `Game.FrameStarting`; the source is attached when `Game.GameInitialized` fires.
+### How it works
 
-The host can observe `GameStarted`, `GameStopped` and `GameFaulted`, and can read `IsRunning`, `CurrentGame`, `LastError`, `Start(Game)` and `Stop()`. Resizing does not recreate the control or the game. Stopping a game disposes it, so starting again requires a new `Game` instance.
+- `GameHost`, in `sources/shared/Stride.Embedding` and compiled into each host assembly, owns the game thread and starts, stops and disposes the game. The view only gives it the panel and the input, through `IGameHostView` and `IGameHostInput`.
+- The game loop runs on a background thread. The UI thread only takes snapshots of the panel (size, composition scale, focus, visibility) and raises `ISwapChainPanelProvider.SizeChanged` and `FocusChanged`.
+- `GameContextWinUI3` and `GameWindowWinUI3` (in `Stride.Games`) connect the provider to the graphics device. The Direct3D presenter creates a composition swap chain (`CreateSwapChainForComposition`) for this context, hands it to the panel through `ISwapChainPanelProvider.SetSwapChain`, and applies the inverse of the composition scale with `SetMatrixTransform`, so the back buffer has the panel's size in pixels.
+- `ISwapChainPanelProvider.SetSwapChain` runs on the UI thread: the game thread waits for it when it attaches a swap chain, and doesn't wait when it detaches one.
+- `GameHost` adds a game system that runs on the game thread before the input system (`InputSystem.DefaultUpdateOrder - 1`). It stops the game when the view asked for it, and moves the pointer and keyboard events that `WinUIInputBridge` queued on the UI thread into a simulated input source.
 
-### Scene changes from UI code
+### Changing the scene from UI code
 
-UI events run on the UI thread, while the scene runs on the game thread. Changing an entity's transform or adding entities directly from a slider handler races with the game update and render loop.
+UI events run on the UI thread, and the scene runs on the game thread. Changing an entity from a slider handler races with the update and draw of the game. The sample sets fields of its game class from the UI and applies them in `Update`, on the game thread.
 
-The samples therefore expose thread-safe fields or properties on the application's game class and apply them in `UpdateSceneContent` on the game thread. This keeps full scene control in application code without exposing `SceneSystem` to the UI thread. A future convenience helper on `StrideView` such as `PostToGameThread(Action<Scene>)` would allow arbitrary scene edits with the same guarantee.
+### Limitations
 
-### Comparison with the old UWP sample
-
-The earlier UWP sample ran the game directly from the page:
-
-```csharp
-Game = new Game();
-Game.UnhandledException += Game_UnhandledException;
-Game.Run(new GameContextUWPXaml(SwapChainPanel));
-```
-
-Its sliders found an entity by name and changed `Transform` properties directly on the UI thread. That is short and easy to read in a demo, but it has several problems for a reusable host:
-
-- The UI thread mutates the scene while the game thread updates and draws it.
-- The UI knows scene internals (`SceneSystem`, `RootScene`, entity names and transforms).
-- Starting the game in the page constructor does not wait for the panel to be loaded or sized.
-- Each page duplicates hosting, resize, focus, input, disposal and restart logic.
-- Exceptions are handled by a page-specific `UnhandledException` dialog instead of a reusable control contract.
-
-The WinUI 3 control keeps the useful part of the UWP sample, namely defining and extending the scene in application code, and moves lifecycle, surface and input handling behind a reusable control. It also provides the same abstraction that the .NET MAUI handler uses.
+- Input is mouse and keyboard only: touch and pen arrive as the left mouse button, and there's no text input for `EditText`.
+- Direct3D 11 and 12 only: a `SwapChainPanel` takes a DXGI swap chain, so Vulkan throws an error for this context.
+- The swap chain is opaque and has no MSAA: render to a multisampled target and resolve it instead.
+- `IsMouseVisible` and locking the mouse position don't change the cursor.
 
 ## .NET MAUI
 
-`Stride.Maui.StrideView` is the MAUI equivalent of the WinUI 3 control. Register `StrideViewHandler` in `MauiProgram`, place `StrideView` in XAML and call `Start(Game)` or set `Game`. It exposes the same events and state (`GameStarted`, `GameStopped`, `GameFaulted`, `IsRunning`, `CurrentGame`, `LastError`, `Stop`).
+`Stride.Maui.StrideView` is the MAUI control. Register its handler, place the view in a page and call `Start(Game)`, or set its `Game` property.
 
-The handler adapts each platform to the same shared engine pieces:
+```csharp
+builder.ConfigureMauiHandlers(handlers => handlers.AddHandler<StrideView, StrideViewHandler>());
+```
 
-- **Windows** uses `Stride.WinUI.StrideView` and the WinUI 3 swap-chain panel path.
-- **Android** uses a `SurfaceView` that exposes its `ANativeWindow` as an `INativeSurfaceProvider`. Stride creates a Vulkan surface with `VK_KHR_android_surface`, and `TouchInputBridge` converts touch events into pointer input and a simulated left mouse button for the primary finger.
-- **iOS** uses a `UIView` whose layer is a `CAMetalLayer`. Stride creates the Vulkan surface with `VK_EXT_metal_surface` (MoltenVK), and the same touch bridge maps touches. The sample sets `StrideUISceneManifest=false` so the MAUI UIKit lifecycle stays in control of the manifest.
+The control has the same members as the WinUI 3 one: `GameStarted`, `GameStopped`, `GameFaulted`, `IsRunning`, `CurrentGame`, `LastError` and `Stop()`. `StrideViewHandler` creates a native view for each platform:
 
-On Android and iOS the shared `GameContextNativeSurface` and `GameWindowNativeSurface` report the surface size, visibility and focus to the game loop. `GamePlatformAndroid` and `GamePlatformiOS` select the native-surface window and graphics device for that context. Swap-chain recreation uses the current native surface, so a resized mobile view does not restart the game.
+- **Windows**: `Stride.WinUI.StrideView`, described above.
+- **Android**: `StrideSurfaceView`, a `SurfaceView` that gives its `ANativeWindow` to the game through `INativeSurfaceProvider`. The Vulkan presenter creates the surface with `VK_KHR_android_surface`.
+- **iOS**: `StrideMetalView`, a `UIView` whose layer is a `CAMetalLayer`. The Vulkan presenter creates the surface with `VK_EXT_metal_surface` (MoltenVK). The sample sets `StrideUISceneManifest` to `false`: Stride then doesn't add its UIKit scene manifest, and MAUI keeps the app lifecycle.
 
-The mobile targets are built and checked at compile time; device and simulator behavior still needs validation on real Android and iOS hardware.
+The Android and iOS views run their game in the same `GameHost` as the WinUI 3 view. `GameContextNativeSurface` and `GameWindowNativeSurface` (in `Stride.Games`) give the surface size, visibility and focus to the game loop. The game doesn't draw while the surface is gone (Android) or the app is inactive (iOS). When the native view gives a new surface, the Vulkan presenter recreates its surface and swap chain at the next frame, without restarting the game. Touches go through `TouchInputBridge`: each finger is a pointer, and the first finger also drives the left mouse button.
+
+The MAUI projects need the `maui` workload, so they're not in `Stride.slnx`: build them with `sources/engine/Stride.Maui/Stride.Maui.slnx`.

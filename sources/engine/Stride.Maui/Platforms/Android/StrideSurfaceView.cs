@@ -8,22 +8,24 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Android.Content;
 using Android.Graphics;
-using Android.Runtime;
 using Android.Views;
 using Java.Interop;
 using Stride.Core;
 using Stride.Core.Mathematics;
+using Stride.Embedding;
 using Stride.Engine;
 using Stride.Games;
 using Stride.Graphics;
-using Stride.Input;
 
 namespace Stride.Maui.Platforms.Android;
 
 /// <summary>
 /// An Android <see cref="SurfaceView"/> that hosts a Stride <see cref="Game"/>.
 /// </summary>
-public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INativeSurfaceProvider
+/// <remarks>
+/// The game runs on a thread of its own. Call the members on the UI thread.
+/// </remarks>
+public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INativeSurfaceProvider, IGameHostView
 {
     [DllImport("android")]
     private static extern IntPtr ANativeWindow_fromSurface(IntPtr jniEnv, IntPtr surface);
@@ -34,16 +36,12 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     private readonly object surfaceLock = new();
     private readonly List<IntPtr> windowsToRelease = new();
     private readonly TouchInputBridge inputBridge = new();
+    private readonly GameHost host;
     private IntPtr nativeSurface;
     private int surfaceWidth;
     private int surfaceHeight;
     private volatile bool isVisible;
     private volatile bool isFocused;
-    private Game? game;
-    private Thread? gameThread;
-    private bool startPending;
-    private bool disposed;
-    private Exception? lastError;
     private EventHandler? sizeChanged;
     private EventHandler? focusChanged;
 
@@ -53,6 +51,11 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     public StrideSurfaceView()
         : base(CreateContext())
     {
+        host = new GameHost(this, inputBridge);
+        host.GameStarted += (_, e) => GameStarted?.Invoke(this, e);
+        host.GameStopped += OnHostGameStopped;
+        host.GameFaulted += (_, error) => GameFaulted?.Invoke(this, error);
+
         Focusable = true;
         FocusableInTouchMode = true;
         Holder?.AddCallback(this);
@@ -69,46 +72,43 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     public event EventHandler? GameStopped;
 
     /// <summary>
-    /// Occurs on the UI thread when the game ended with an exception.
+    /// Occurs on the UI thread when the game ended with an exception, before <see cref="GameStopped"/>.
     /// </summary>
     public event EventHandler<Exception>? GameFaulted;
 
     /// <summary>
-    /// Gets a value indicating whether a game is currently running.
+    /// Gets a value indicating whether the game thread is running.
     /// </summary>
-    public bool IsRunning => gameThread is { IsAlive: true };
+    public bool IsRunning => host.IsRunning;
 
     /// <summary>
-    /// Gets the game currently hosted by the view, or <see langword="null"/>.
+    /// Gets the game the view hosts, or <see langword="null"/>.
     /// </summary>
-    public Game? CurrentGame => game;
+    public Game? CurrentGame => host.CurrentGame;
 
     /// <summary>
-    /// Gets the last exception that stopped the game, or <see langword="null"/>.
+    /// Gets the exception that stopped the last game, or <see langword="null"/>.
     /// </summary>
-    public Exception? LastError => lastError;
+    public Exception? LastError => host.LastError;
 
     /// <summary>
-    /// Gets or sets whether the game initializes the asset database.
+    /// Gets or sets a value indicating whether the next game started in the view initializes the asset database.
     /// </summary>
-    public bool InitializeDatabase { get; set; } = true;
+    public bool InitializeDatabase
+    {
+        get => host.InitializeDatabase;
+        set => host.InitializeDatabase = value;
+    }
 
-    int INativeSurfaceProvider.Width => Volatile.Read(ref surfaceWidth);
+    int INativeSurfaceProvider.Width => SurfaceWidth;
 
-    int INativeSurfaceProvider.Height => Volatile.Read(ref surfaceHeight);
+    int INativeSurfaceProvider.Height => SurfaceHeight;
 
     bool INativeSurfaceProvider.IsVisible => isVisible;
 
     bool INativeSurfaceProvider.IsFocused => isFocused;
 
-    IntPtr INativeSurfaceProvider.NativeSurface
-    {
-        get
-        {
-            lock (surfaceLock)
-                return nativeSurface;
-        }
-    }
+    IntPtr INativeSurfaceProvider.NativeSurface => NativeSurface;
 
     event EventHandler INativeSurfaceProvider.SizeChanged
     {
@@ -121,6 +121,14 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
         add => focusChanged += value;
         remove => focusChanged -= value;
     }
+
+    bool IGameHostView.CanStartGame => NativeSurface != IntPtr.Zero && SurfaceWidth > 0 && SurfaceHeight > 0;
+
+    int IGameHostView.PixelWidth => SurfaceWidth;
+
+    int IGameHostView.PixelHeight => SurfaceHeight;
+
+    string IGameHostView.GameThreadName => "Stride MAUI Android game";
 
     private int SurfaceWidth => Volatile.Read(ref surfaceWidth);
 
@@ -136,43 +144,15 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     }
 
     /// <summary>
-    /// Starts the given game in the view.
+    /// Starts the game once the view has a surface.
     /// </summary>
-    /// <param name="game">The game to run. The view owns and disposes it when it stops.</param>
-    public void Start(Game game)
-    {
-        ArgumentNullException.ThrowIfNull(game);
-        if (disposed)
-            throw new ObjectDisposedException(nameof(StrideSurfaceView));
-        if (this.game != null)
-            throw new InvalidOperationException("A game is already running in this view.");
-
-        this.game = game;
-        startPending = true;
-        TryStartPending();
-    }
+    /// <param name="game">The game to run. The view owns it from now on, and disposes it when it stops.</param>
+    public void Start(Game game) => host.Start(game);
 
     /// <summary>
-    /// Stops the running game.
+    /// Stops the game. A running game stops at its next update, and <see cref="GameStopped"/> occurs once it has.
     /// </summary>
-    public void Stop()
-    {
-        startPending = false;
-
-        if (game == null)
-            return;
-
-        if (gameThread == null)
-        {
-            var pendingGame = game;
-            game = null;
-            pendingGame.Dispose();
-            GameStopped?.Invoke(this, EventArgs.Empty);
-            return;
-        }
-
-        game.Exit();
-    }
+    public void Stop() => host.Stop();
 
     /// <inheritdoc/>
     public override bool OnTouchEvent(MotionEvent? e)
@@ -185,8 +165,7 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
         if (width <= 0 || height <= 0)
             return true;
 
-        var action = e.ActionMasked;
-        switch (action)
+        switch (e.ActionMasked)
         {
             case MotionEventActions.Down:
             case MotionEventActions.PointerDown:
@@ -218,6 +197,33 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     }
 
     /// <inheritdoc/>
+    public void SurfaceCreated(ISurfaceHolder holder)
+    {
+        var surface = holder.Surface;
+        if (surface == null)
+            return;
+
+        SetNativeSurface(ANativeWindow_fromSurface(JniEnvironment.EnvironmentPointer, surface.Handle));
+        UpdateVisibility();
+    }
+
+    /// <inheritdoc/>
+    public void SurfaceChanged(ISurfaceHolder holder, Format format, int width, int height)
+    {
+        UpdateSurfaceSize(width, height);
+        UpdateVisibility();
+        host.TryStartPending();
+    }
+
+    /// <inheritdoc/>
+    public void SurfaceDestroyed(ISurfaceHolder holder)
+    {
+        SetNativeSurface(IntPtr.Zero);
+        UpdateVisibility();
+        inputBridge.CancelAll();
+    }
+
+    /// <inheritdoc/>
     protected override void OnSizeChanged(int w, int h, int oldw, int oldh)
     {
         base.OnSizeChanged(w, h, oldw, oldh);
@@ -245,9 +251,9 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     /// <inheritdoc/>
     protected override void OnDetachedFromWindow()
     {
-        UpdateVisibility();
         inputBridge.CancelAll();
         base.OnDetachedFromWindow();
+        UpdateVisibility();
     }
 
     /// <inheritdoc/>
@@ -258,48 +264,37 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
     }
 
     /// <inheritdoc/>
-    public void SurfaceCreated(ISurfaceHolder holder)
+    protected override void OnWindowVisibilityChanged(ViewStates visibility)
     {
-        var surface = holder.Surface;
-        if (surface == null)
-            return;
-
-        var window = ANativeWindow_fromSurface(JniEnvironment.EnvironmentPointer, surface.Handle);
-        SetNativeSurface(window);
+        base.OnWindowVisibilityChanged(visibility);
         UpdateVisibility();
-    }
-
-    /// <inheritdoc/>
-    public void SurfaceChanged(ISurfaceHolder holder, Format format, int width, int height)
-    {
-        UpdateSurfaceSize(width, height);
-        UpdateVisibility();
-        TryStartPending();
-    }
-
-    /// <inheritdoc/>
-    public void SurfaceDestroyed(ISurfaceHolder holder)
-    {
-        SetNativeSurface(IntPtr.Zero);
-        UpdateVisibility();
-        inputBridge.CancelAll();
     }
 
     /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
-        if (disposed)
+        // A finalized view has no game: the game thread would keep it alive
+        if (!disposing)
+        {
+            base.Dispose(false);
+            return;
+        }
+
+        if (host.IsDisposed)
             return;
 
-        disposed = true;
-        Stop();
-        inputBridge.Dispose();
         Holder?.RemoveCallback(this);
-        if (gameThread == null)
+        SetNativeSurface(IntPtr.Zero);
+        host.Dispose(() =>
+        {
             ReleasePendingWindows();
-
-        base.Dispose(disposing);
+            base.Dispose(true);
+        });
     }
+
+    GameContext IGameHostView.CreateGameContext(int width, int height) => new GameContextNativeSurface(this, width, height);
+
+    void IGameHostView.PostToUIThread(Action action) => Microsoft.Maui.ApplicationModel.MainThread.BeginInvokeOnMainThread(action);
 
     private static Context CreateContext()
     {
@@ -308,16 +303,25 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
         return context;
     }
 
+    private void OnHostGameStopped(object? sender, EventArgs e)
+    {
+        ReleasePendingWindows();
+        GameStopped?.Invoke(this, e);
+    }
+
     private void SetNativeSurface(IntPtr window)
     {
-        IntPtr oldWindow;
+        // Each ANativeWindow_fromSurface takes a reference of its own, also when it returns the same window
         lock (surfaceLock)
         {
-            oldWindow = nativeSurface;
+            if (nativeSurface != IntPtr.Zero)
+                windowsToRelease.Add(nativeSurface);
             nativeSurface = window;
-            if (oldWindow != IntPtr.Zero && oldWindow != window)
-                windowsToRelease.Add(oldWindow);
         }
+
+        // Without a game thread, nothing uses the previous window any more
+        if (!host.IsRunning)
+            ReleasePendingWindows();
     }
 
     private void UpdateSurfaceSize(int width, int height)
@@ -331,7 +335,7 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
         if (changed)
         {
             sizeChanged?.Invoke(this, EventArgs.Empty);
-            TryStartPending();
+            host.TryStartPending();
         }
     }
 
@@ -343,96 +347,7 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
             && NativeSurface != IntPtr.Zero;
     }
 
-    private void TryStartPending()
-    {
-        if (!startPending || game == null || NativeSurface == IntPtr.Zero || SurfaceWidth <= 0 || SurfaceHeight <= 0)
-            return;
-
-        startPending = false;
-        StartGameThread(game);
-    }
-
-    private void StartGameThread(Game runningGame)
-    {
-        runningGame.TreatNotFocusedLikeMinimized = false;
-        runningGame.WindowMinimumUpdateRate.SetMaxFrequency(60);
-        runningGame.GraphicsDeviceManager.PreferredBackBufferWidth = SurfaceWidth;
-        runningGame.GraphicsDeviceManager.PreferredBackBufferHeight = SurfaceHeight;
-
-        runningGame.GameInitialized += OnGameInitialized;
-        runningGame.FrameStarting += OnFrameStarting;
-
-        var context = new GameContextNativeSurface(this, SurfaceWidth, SurfaceHeight)
-        {
-            InitializeDatabase = InitializeDatabase,
-        };
-        var thread = new Thread(() => RunGame(runningGame, context))
-        {
-            IsBackground = true,
-            Name = "Stride MAUI Android game",
-        };
-        gameThread = thread;
-        thread.Start();
-        GameStarted?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void OnGameInitialized(object? sender, EventArgs e)
-    {
-        if (sender is Game runningGame && runningGame.Input != null)
-            inputBridge.Attach(runningGame.Input);
-    }
-
-    private void OnFrameStarting(object? sender, EventArgs e)
-    {
-        inputBridge.Apply();
-    }
-
-    private void RunGame(Game runningGame, GameContext context)
-    {
-        Exception? error = null;
-        try
-        {
-            runningGame.Run(context);
-        }
-        catch (Exception e)
-        {
-            error = e;
-        }
-        finally
-        {
-            runningGame.GameInitialized -= OnGameInitialized;
-            runningGame.FrameStarting -= OnFrameStarting;
-            try
-            {
-                runningGame.Dispose();
-            }
-            catch (Exception e)
-            {
-                error ??= e;
-            }
-
-            var reportedError = error;
-            Post(() => OnGameEnded(runningGame, reportedError));
-        }
-    }
-
-    private void OnGameEnded(Game runningGame, Exception? error)
-    {
-        if (!ReferenceEquals(game, runningGame))
-            return;
-
-        game = null;
-        gameThread = null;
-        lastError = error;
-        inputBridge.Detach();
-        ReleasePendingWindows();
-
-        if (error != null)
-            GameFaulted?.Invoke(this, error);
-        if (!disposed)
-            GameStopped?.Invoke(this, EventArgs.Empty);
-    }
-
+    // Called only when no game thread uses the windows: the Vulkan surface of a running game can still point to one.
     private void ReleasePendingWindows()
     {
         List<IntPtr> windows;
@@ -443,10 +358,7 @@ public sealed class StrideSurfaceView : SurfaceView, ISurfaceHolderCallback, INa
         }
 
         foreach (var window in windows)
-        {
-            if (window != IntPtr.Zero && window != NativeSurface)
-                ANativeWindow_release(window);
-        }
+            ANativeWindow_release(window);
     }
 }
 #endif

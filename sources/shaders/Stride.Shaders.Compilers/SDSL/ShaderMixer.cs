@@ -30,7 +30,11 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
     /// For the APIs that read the SPIR-V layout (Vulkan, Direct3D 12): structured buffers whose std430 layout differs from Direct3D's
     /// (3-element vectors...) use Direct3D's tight layout, so they read the same CPU data as on Direct3D 11.
     /// </param>
-    public record struct Options(bool ResourcesRegisterSeparate, bool StripGoogleUserType = false, bool Direct3DStructuredBufferLayout = false);
+    /// <param name="CBufferStructPadding">
+    /// For Direct3D 11, whose HLSL FXC packs itself: the structs of cbuffers get padding members, so that FXC places their members at
+    /// the offsets of the other APIs (<see cref="SpirvBuilder.CBufferPadding"/>). Metal can't take them: it rounds up the size of some structs.
+    /// </param>
+    public record struct Options(bool ResourcesRegisterSeparate, bool StripGoogleUserType = false, bool Direct3DStructuredBufferLayout = false, bool CBufferStructPadding = false);
 
     public IExternalShaderLoader ShaderLoader { get; } = shaderLoader;
 
@@ -122,6 +126,10 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
         if (!SpecializeBufferParameters(context, temp, rootMixin, log))
             return false;
 
+        // Before the interface processing, which turns the streams into variables
+        if (!ValidateStaticInitializers(context, temp, log))
+            return false;
+
         // Process streams and remove unused code/cbuffer/variable/resources
         var interfaceProcessor = new InterfaceProcessor
         {
@@ -143,6 +151,8 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
 
         // Merge cbuffers and rgroups
         MergeCBuffers(globalContext, context, temp);
+        if (options.CBufferStructPadding)
+            AddCBufferPadding(context, temp);
         ComputeCBufferReflection(globalContext, context, temp);
 
         // From this point, assume ShaderInfo.StartInstruction/EndInstruction are not valid anymore, as we add instructions without updating them

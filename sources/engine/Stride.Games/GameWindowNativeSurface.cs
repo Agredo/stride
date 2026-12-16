@@ -2,6 +2,7 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
+using System.Diagnostics;
 using Stride.Core.Mathematics;
 using Stride.Graphics;
 
@@ -19,7 +20,7 @@ internal sealed class GameWindowNativeSurface : GameWindow<INativeSurfaceProvide
     private int requestedWidth;
     private int requestedHeight;
     private bool isMouseVisible = true;
-    private bool focused;
+    private volatile bool focused;
 
     public override bool AllowUserResizing
     {
@@ -117,6 +118,9 @@ internal sealed class GameWindowNativeSurface : GameWindow<INativeSurfaceProvide
 
     internal override void Run()
     {
+        Debug.Assert(InitCallback != null, $"{nameof(InitCallback)} is null");
+        Debug.Assert(RunCallback != null, $"{nameof(RunCallback)} is null");
+
         InitCallback?.Invoke();
 
         while (!Exiting)
@@ -124,6 +128,9 @@ internal sealed class GameWindowNativeSurface : GameWindow<INativeSurfaceProvide
             RunCallback?.Invoke();
         }
 
+        // Closing lets the game wait for the GPU before the surface goes away
+        OnClosing(this, EventArgs.Empty);
+        Destroy();
         ExitCallback?.Invoke();
     }
 

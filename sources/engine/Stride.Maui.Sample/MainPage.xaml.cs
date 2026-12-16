@@ -13,13 +13,13 @@ public partial class MainPage : ContentPage
     {
         InitializeComponent();
 
-        Stride.GameStarted += (_, _) => StatusText.Text = "Running";
-        Stride.GameStopped += (_, _) =>
+        GameView.GameStarted += (_, _) => StatusText.Text = "Running";
+        GameView.GameStopped += (_, _) =>
         {
             if (!StatusText.Text.StartsWith("Error", StringComparison.Ordinal))
                 StatusText.Text = "Stopped";
         };
-        Stride.GameFaulted += (_, error) => StatusText.Text = "Error: " + error.Message;
+        GameView.GameFaulted += (_, error) => StatusText.Text = "Error: " + error.Message;
 
         UpdateSphereInfo();
         StartGame();
@@ -30,7 +30,7 @@ public partial class MainPage : ContentPage
         var newGame = new SphereGame();
         ApplySliderValues(newGame);
         game = newGame;
-        Stride.Start(newGame);
+        GameView.Start(newGame);
     }
 
     private void ApplySliderValues(SphereGame target)

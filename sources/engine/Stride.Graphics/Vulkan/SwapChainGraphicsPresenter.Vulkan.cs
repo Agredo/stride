@@ -20,6 +20,7 @@ namespace Stride.Graphics
 
         private VkSwapchainKHR swapChain;
         private VkSurfaceKHR surface;
+        private IntPtr surfaceNativeSurface;
 
         private Texture backBuffer;
 
@@ -33,6 +34,8 @@ namespace Stride.Graphics
         private int acquireRecreateDepth;
         // Out of date while the surface is 0x0 (minimized window)
         private bool recreationPending;
+        // The present mode is fixed when the swapchain is created: Immediate or One
+        private PresentInterval swapChainPresentInterval;
         private VkSemaphore[] acquireSemaphores;
         private VkFence[] frameFences;
 
@@ -49,7 +52,8 @@ namespace Stride.Graphics
 
             backBuffer = new Texture(device);
 
-            CreateSurface();
+            if (!CreateSurface())
+                throw new InvalidOperationException("The native surface provider has no surface.");
 
             // Initialize the swap chain
             CreateSwapChain(Description.BackBufferWidth, Description.BackBufferHeight, Description.BackBufferFormat);
@@ -103,7 +107,7 @@ namespace Stride.Graphics
             {
                 // Signal semaphore (that we will wait on during present for GPU=>GPU sync, to make sure all previous command buffers have been executed)
                 var submitSemaphore = submitSemaphores[currentBufferIndex];
-                var waitInfo = GraphicsDevice.SemaphoreSubmit(GraphicsDevice.FrameFence.Semaphore, GraphicsDevice.FrameFence.NextFenceValue - 1);
+                var waitInfo = GraphicsDevice.SemaphoreSubmit(GraphicsDevice.FrameFence.Semaphore, GraphicsDevice.FrameFence.LastSignaledValue);
                 var signalInfo = GraphicsDevice.SemaphoreSubmit(submitSemaphore);
                 var submitInfo = new VkSubmitInfo2
                 {
@@ -142,14 +146,26 @@ namespace Stride.Graphics
                 GraphicsDevice.CheckResult(presentResult);
             }
 
+            if (GetSwapChainPresentInterval() != swapChainPresentInterval)
+            {
+                OnRecreated();
+                return;
+            }
+
             currentFrameIndex = (currentFrameIndex + 1) % kNumberOfFramesInFlight;
 
             // Wait for frame fence to be available
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkWaitForFences(GraphicsDevice.NativeDevice, frameFences[currentFrameIndex], VkBool32.True, ulong.MaxValue));
-            GraphicsDevice.NativeDeviceApi.vkResetFences(GraphicsDevice.NativeDevice, frameFences[currentFrameIndex]);
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkWaitForFences(frameFences[currentFrameIndex], VkBool32.True, ulong.MaxValue));
+            GraphicsDevice.NativeDeviceApi.vkResetFences(frameFences[currentFrameIndex]);
 
             AcquireNextImage();
         }
+
+        // Vulkan has no present mode that waits for two refresh periods: Two presents as One
+        private PresentInterval GetSwapChainPresentInterval()
+            => (GraphicsDevice.Tags.Get(ForcedPresentInterval) ?? PresentInterval) == PresentInterval.Immediate
+                ? PresentInterval.Immediate
+                : PresentInterval.One;
 
         /// <summary>
         ///   Acquires the next swapchain image and points the back buffer at it.
@@ -162,7 +178,7 @@ namespace Stride.Graphics
         private unsafe void AcquireNextImage()
         {
             // Get next image
-            var result = GraphicsDevice.NativeDeviceApi.vkAcquireNextImageKHR(GraphicsDevice.NativeDevice, swapChain, ulong.MaxValue, acquireSemaphores[currentFrameIndex], VkFence.Null, out currentBufferIndex);
+            var result = GraphicsDevice.NativeDeviceApi.vkAcquireNextImageKHR(swapChain, ulong.MaxValue, acquireSemaphores[currentFrameIndex], VkFence.Null, out currentBufferIndex);
             if (result == VkResult.ErrorOutOfDateKHR || result == VkResult.ErrorSurfaceLostKHR || result == VkResult.ErrorFullScreenExclusiveModeLostEXT)
             {
                 // No image acquired: the surface changed while the swapchain was being (re)created
@@ -197,22 +213,14 @@ namespace Stride.Graphics
                 // The layouts the submissions left belong to the previous image
                 backBuffer.SubmittedLayouts = default;
 
-                // Signal vkAcquireNextImageKHR Fence => GraphicsDevice.CommandList (so that next command list will wait for this to complete)
-                var commandListFenceValue = GraphicsDevice.CommandListFence.NextFenceValue++;
-                var nextCommandListFenceValue = commandListFenceValue + 1;
-                var waitInfos = stackalloc VkSemaphoreSubmitInfo[]
-                {
-                    GraphicsDevice.SemaphoreSubmit(GraphicsDevice.CommandListFence.Semaphore, commandListFenceValue),
-                    GraphicsDevice.SemaphoreSubmit(acquireSemaphores[currentFrameIndex]),
-                };
-                var signalInfo = GraphicsDevice.SemaphoreSubmit(GraphicsDevice.CommandListFence.Semaphore, nextCommandListFenceValue);
+                // The commands submitted from now on wait for the image: the wait of an empty batch also holds the
+                // batches submitted after it on the queue
+                var waitInfo = GraphicsDevice.SemaphoreSubmit(acquireSemaphores[currentFrameIndex]);
                 var submitInfo = new VkSubmitInfo2
                 {
                     sType = VkStructureType.SubmitInfo2,
-                    waitSemaphoreInfoCount = 2,
-                    pWaitSemaphoreInfos = &waitInfos[0],
-                    signalSemaphoreInfoCount = 1,
-                    pSignalSemaphoreInfos = &signalInfo,
+                    waitSemaphoreInfoCount = 1,
+                    pWaitSemaphoreInfos = &waitInfo,
                 };
 
                 GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkQueueSubmit2(GraphicsDevice.NativeCommandQueue, 1, &submitInfo, VkFence.Null));
@@ -247,8 +255,9 @@ namespace Stride.Graphics
         {
             DestroySwapchain();
 
-            GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(GraphicsDevice.NativeInstance, surface, null);
+            GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(surface, null);
             surface = VkSurfaceKHR.Null;
+            surfaceNativeSurface = IntPtr.Zero;
 
             base.OnDestroyed(immediately);
         }
@@ -293,11 +302,36 @@ namespace Stride.Graphics
             RecreateBackBuffer(width, height, format);
         }
 
+        private bool HasNativeSurface()
+        {
+            var window = Description.DeviceWindowHandle;
+            if (window?.Context != Games.AppContextType.NativeSurface)
+                return true;
+
+            return window.NativeWindow is INativeSurfaceProvider provider && provider.NativeSurface != IntPtr.Zero;
+        }
+
+        private bool NativeSurfaceChanged()
+        {
+            var window = Description.DeviceWindowHandle;
+            if (window?.Context != Games.AppContextType.NativeSurface)
+                return false;
+
+            return window.NativeWindow is not INativeSurfaceProvider provider || provider.NativeSurface != surfaceNativeSurface;
+        }
+
         private void RecreateBackBuffer(int width, int height, PixelFormat format)
         {
+            // Keep the old swapchain while the native view has no surface (Android SurfaceDestroyed).
+            if (!HasNativeSurface())
+            {
+                recreationPending = true;
+                return;
+            }
+
             // A swapchain cannot be 0x0: keep the current one until the window is restored;
             // Description keeps the requested size and format, which CreateSwapChain reads then
-            if (IsSurfaceEmpty())
+            if (!NativeSurfaceChanged() && IsSurfaceEmpty())
             {
                 recreationPending = true;
                 return;
@@ -348,34 +382,50 @@ namespace Stride.Graphics
 
             foreach (var semaphore in submitSemaphores)
             {
-                GraphicsDevice.NativeDeviceApi.vkDestroySemaphore(GraphicsDevice.NativeDevice, semaphore);
+                GraphicsDevice.NativeDeviceApi.vkDestroySemaphore(semaphore);
             }
             submitSemaphores = null;
 
             foreach (var swapchainImage in swapchainImages)
             {
-                GraphicsDevice.NativeDeviceApi.vkDestroyImageView(GraphicsDevice.NativeDevice, swapchainImage.NativeColorAttachmentView, null);
+                GraphicsDevice.NativeDeviceApi.vkDestroyImageView(swapchainImage.NativeColorAttachmentView, null);
             }
             swapchainImages = null;
 
             for (int i = 0; i < kNumberOfFramesInFlight; i++)
             {
-                GraphicsDevice.NativeDeviceApi.vkDestroySemaphore(GraphicsDevice.NativeDevice, acquireSemaphores[i]);
-                GraphicsDevice.NativeDeviceApi.vkDestroyFence(GraphicsDevice.NativeDevice, frameFences[i]);
+                GraphicsDevice.NativeDeviceApi.vkDestroySemaphore(acquireSemaphores[i]);
+                GraphicsDevice.NativeDeviceApi.vkDestroyFence(frameFences[i]);
             }
             acquireSemaphores = null;
             frameFences = null;
 
-            GraphicsDevice.NativeDeviceApi.vkDestroySwapchainKHR(GraphicsDevice.NativeDevice, swapChain, null);
+            GraphicsDevice.NativeDeviceApi.vkDestroySwapchainKHR(swapChain, null);
             swapChain = VkSwapchainKHR.Null;
         }
 
         private unsafe void CreateSwapChain(int width, int height, PixelFormat desiredFormat)
         {
-            // Surface lost (Android suspend) — recreate from the current native window before any query.
-            var probeResult = GraphicsDevice.NativeInstanceApi.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GraphicsDevice.NativePhysicalDevice, surface, out _);
-            if (probeResult == VkResult.ErrorSurfaceLostKHR)
-                RecreateSurface();
+            // Recreate the surface when it was lost or when the native view now exposes a different surface.
+            // The native view can drop its surface at any time (Android SurfaceDestroyed): retry at a later frame then.
+            if (surface == VkSurfaceKHR.Null || NativeSurfaceChanged())
+            {
+                var created = surface == VkSurfaceKHR.Null ? CreateSurface() : RecreateSurface();
+                if (!created)
+                {
+                    recreationPending = true;
+                    return;
+                }
+            }
+            else
+            {
+                var probeResult = GraphicsDevice.NativeInstanceApi.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GraphicsDevice.NativePhysicalDevice, surface, out _);
+                if (probeResult == VkResult.ErrorSurfaceLostKHR && !RecreateSurface())
+                {
+                    recreationPending = true;
+                    return;
+                }
+            }
 
             var formats = new[] { desiredFormat, PixelFormat.B8G8R8A8_UNorm_SRgb, PixelFormat.R8G8B8A8_UNorm_SRgb, PixelFormat.B8G8R8A8_UNorm, PixelFormat.R8G8B8A8_UNorm };
 
@@ -482,22 +532,14 @@ namespace Stride.Graphics
             Span<VkPresentModeKHR> presentModes = stackalloc VkPresentModeKHR[(int)presentModeCount];
             GraphicsDevice.NativeInstanceApi.vkGetPhysicalDeviceSurfacePresentModesKHR(GraphicsDevice.NativePhysicalDevice, surface, presentModes);
             var swapChainPresentMode = VkPresentModeKHR.Fifo; // Always supported
-            foreach (var presentMode in presentModes)
+            swapChainPresentInterval = GetSwapChainPresentInterval();
+            if (swapChainPresentInterval == PresentInterval.Immediate)
             {
-                // TODO VULKAN: Handle PresentInterval.Two
-                if (Description.PresentationInterval == PresentInterval.Immediate)
-                {
-                    // Prefer mailbox to immediate
-                    if (presentMode == VkPresentModeKHR.Immediate)
-                    {
-                        swapChainPresentMode = VkPresentModeKHR.Immediate;
-                    }
-                    else if (presentMode == VkPresentModeKHR.Mailbox)
-                    {
-                        swapChainPresentMode = VkPresentModeKHR.Mailbox;
-                        break;
-                    }
-                }
+                // Immediate tears, as Direct3D does with the tearing flag; Mailbox where the surface has no Immediate (Wayland, some Android drivers).
+                if (presentModes.Contains(VkPresentModeKHR.Immediate))
+                    swapChainPresentMode = VkPresentModeKHR.Immediate;
+                else if (presentModes.Contains(VkPresentModeKHR.Mailbox))
+                    swapChainPresentMode = VkPresentModeKHR.Mailbox;
             }
 
             // CompositeAlpha: Android typically only exposes Inherit; pick whichever supported bit
@@ -542,7 +584,24 @@ namespace Stride.Graphics
                 hasWarnedFullScreenExclusiveUnavailable = true;
                 Log.Warning("VK_EXT_full_screen_exclusive is not available: the driver decides whether the full-screen window gets exclusive mode");
             }
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSwapchainKHR(GraphicsDevice.NativeDevice, &swapchainCreateInfo, null, out var newSwapChain));
+
+            // Code that draws into the back buffer from outside the engine can view it in the sRGB or UNORM twin of its format
+            var twinFormat = Description.BackBufferFormat.IsSRgb ? Description.BackBufferFormat.ToNonSRgb() : Description.BackBufferFormat.ToSRgb();
+            VkFormat* viewFormats = stackalloc VkFormat[] { backBufferFormat, VulkanConvertExtensions.ConvertPixelFormat(twinFormat) };
+            var formatListInfo = new VkImageFormatListCreateInfo
+            {
+                sType = VkStructureType.ImageFormatListCreateInfo,
+                viewFormatCount = 2,
+                pViewFormats = viewFormats,
+            };
+            if (GraphicsDevice.HasSwapchainMutableFormatSupport && twinFormat != Description.BackBufferFormat)
+            {
+                swapchainCreateInfo.flags |= VkSwapchainCreateFlagsKHR.MutableFormat;
+                formatListInfo.pNext = swapchainCreateInfo.pNext;
+                swapchainCreateInfo.pNext = &formatListInfo;
+            }
+
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSwapchainKHR(&swapchainCreateInfo, null, out var newSwapChain));
 
             DestroySwapchain();
 
@@ -550,19 +609,22 @@ namespace Stride.Graphics
             CreateBackBuffers();
         }
 
-        private unsafe void RecreateSurface()
+        /// <returns><see langword="false"/> when the native view has no surface to create the new one from.</returns>
+        private unsafe bool RecreateSurface()
         {
             // Swapchain must be torn down before the surface (Vulkan spec + Android ANativeWindow exclusivity).
             DestroySwapchain();
             if (surface != VkSurfaceKHR.Null)
             {
-                GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(GraphicsDevice.NativeInstance, surface, null);
+                GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(surface, null);
                 surface = VkSurfaceKHR.Null;
+                surfaceNativeSurface = IntPtr.Zero;
             }
-            CreateSurface();
+            return CreateSurface();
         }
 
-        private unsafe void CreateSurface()
+        /// <returns><see langword="false"/> when the native view has no surface to create the Vulkan surface from.</returns>
+        private unsafe bool CreateSurface()
         {
             // Check for Window Handle parameter
             if (Description.DeviceWindowHandle == null)
@@ -577,23 +639,29 @@ namespace Stride.Graphics
             // Create surface
             if (Description.DeviceWindowHandle.Context == Games.AppContextType.NativeSurface)
             {
-                if (Description.DeviceWindowHandle.NativeWindow is not INativeSurfaceProvider provider || provider.NativeSurface == IntPtr.Zero)
-                    throw new InvalidOperationException("The native surface provider has no surface.");
+                if (Description.DeviceWindowHandle.NativeWindow is not INativeSurfaceProvider provider)
+                    return false;
+
+                var nativeSurface = provider.NativeSurface;
+                if (nativeSurface == IntPtr.Zero)
+                    return false;
 
 #if STRIDE_PLATFORM_ANDROID
                 var createInfo = new VkAndroidSurfaceCreateInfoKHR
                 {
                     sType = VkStructureType.AndroidSurfaceCreateInfoKHR,
-                    window = provider.NativeSurface,
+                    window = nativeSurface,
                 };
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateAndroidSurfaceKHR(GraphicsDevice.NativeInstance, &createInfo, null, out surface));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateAndroidSurfaceKHR(&createInfo, null, out surface));
+                surfaceNativeSurface = nativeSurface;
 #elif STRIDE_PLATFORM_IOS
                 var createInfo = new VkMetalSurfaceCreateInfoEXT
                 {
                     sType = VkStructureType.MetalSurfaceCreateInfoEXT,
-                    pLayer = provider.NativeSurface,
+                    pLayer = nativeSurface,
                 };
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateMetalSurfaceEXT(GraphicsDevice.NativeInstance, &createInfo, null, out surface));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateMetalSurfaceEXT(&createInfo, null, out surface));
+                surfaceNativeSurface = nativeSurface;
 #else
                 throw new PlatformNotSupportedException("Native surfaces are only supported on Android and iOS.");
 #endif
@@ -614,6 +682,9 @@ namespace Stride.Graphics
 #endif
             if (Platform.Type == PlatformType.Windows)
             {
+                if (Description.DeviceWindowHandle.Context == Games.AppContextType.WinUI3)
+                    throw new NotSupportedException("A WinUI 3 SwapChainPanel needs Direct3D 11 or Direct3D 12: don't set StrideGraphicsApi to Vulkan in the app project.");
+
                 var controlHandle = Description.DeviceWindowHandle.Handle;
                 if (controlHandle == IntPtr.Zero)
                 {
@@ -626,7 +697,7 @@ namespace Stride.Graphics
                     hinstance = Process.GetCurrentProcess().Handle,
                     hwnd = controlHandle,
                 };
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateWin32SurfaceKHR(GraphicsDevice.NativeInstance, &surfaceCreateInfo, null, out surface));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateWin32SurfaceKHR(&surfaceCreateInfo, null, out surface));
             }
             else if (Platform.Type == PlatformType.Android)
             {
@@ -640,6 +711,7 @@ namespace Stride.Graphics
             {
                 throw new NotSupportedException();
             }
+            return true;
         }
 
         private unsafe void CreateBackBuffers()
@@ -668,33 +740,33 @@ namespace Stride.Graphics
                 viewType = VkImageViewType.Image2D,
             };
 
-            GraphicsDevice.NativeDeviceApi.vkGetSwapchainImagesKHR(GraphicsDevice.NativeDevice, swapChain, out uint swapchainImageCount);
+            GraphicsDevice.NativeDeviceApi.vkGetSwapchainImagesKHR(swapChain, out uint swapchainImageCount);
             Span<VkImage> buffers = stackalloc VkImage[(int)swapchainImageCount];
-            GraphicsDevice.NativeDeviceApi.vkGetSwapchainImagesKHR(GraphicsDevice.NativeDevice, swapChain, buffers);
+            GraphicsDevice.NativeDeviceApi.vkGetSwapchainImagesKHR(swapChain, buffers);
             swapchainImages = new SwapChainImageInfo[buffers.Length];
 
             for (int index = 0; index < buffers.Length; index++)
             {
                 // Create image views
                 swapchainImages[index].NativeImage = createInfo.image = buffers[index];
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateImageView(GraphicsDevice.NativeDevice, &createInfo, null, out swapchainImages[index].NativeColorAttachmentView));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateImageView(&createInfo, null, out swapchainImages[index].NativeColorAttachmentView));
             }
 
             // Create submit semaphores
             submitSemaphores = new VkSemaphore[buffers.Length];
             var semaphoreCreateInfo = new VkSemaphoreCreateInfo { sType = VkStructureType.SemaphoreCreateInfo };
             for (int i = 0; i < submitSemaphores.Length; ++i)
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSemaphore(GraphicsDevice.NativeDevice, &semaphoreCreateInfo, null, out submitSemaphores[i]));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSemaphore(&semaphoreCreateInfo, null, out submitSemaphores[i]));
 
             frameFences = new VkFence[kNumberOfFramesInFlight];
             acquireSemaphores = new VkSemaphore[kNumberOfFramesInFlight];
             var fenceCreateInfo = new VkFenceCreateInfo { sType = VkStructureType.FenceCreateInfo };
             for (int i = 0; i < kNumberOfFramesInFlight; i++)
             {
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSemaphore(GraphicsDevice.NativeDevice, &semaphoreCreateInfo, null, out acquireSemaphores[i]));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSemaphore(&semaphoreCreateInfo, null, out acquireSemaphores[i]));
                 // Make all fence except 0 as signaled (so that next Present()=>vkWaitForFences is not blocked when fetching secondary buffers for first time)
                 fenceCreateInfo.flags = i == 0 ? VkFenceCreateFlags.None : VkFenceCreateFlags.Signaled;
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateFence(GraphicsDevice.NativeDevice, &fenceCreateInfo, null, out frameFences[i]));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateFence(&fenceCreateInfo, null, out frameFences[i]));
             }
 
             // Get next image

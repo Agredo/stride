@@ -4,12 +4,13 @@
 using System;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Stride.Embedding.SphereGame;
 
 namespace Stride.WinUI.Sample;
 
 public sealed partial class MainWindow : Window
 {
-    private WinUISphereGame? game;
+    private SphereGame? game;
 
     public MainWindow()
     {
@@ -22,6 +23,7 @@ public sealed partial class MainWindow : Window
                 StatusText.Text = "Stopped";
         };
         StrideView.GameFaulted += (_, error) => StatusText.Text = "Error: " + error.Message;
+        Closed += (_, _) => StrideView.Dispose();
 
         UpdateSphereInfo();
         StartGame();
@@ -29,13 +31,13 @@ public sealed partial class MainWindow : Window
 
     private void StartGame()
     {
-        var newGame = new WinUISphereGame();
+        var newGame = new SphereGame();
         ApplySliderValues(newGame);
         game = newGame;
         StrideView.Start(newGame);
     }
 
-    private void ApplySliderValues(WinUISphereGame target)
+    private void ApplySliderValues(SphereGame target)
     {
         target.SphereX = (float)SliderX.Value;
         target.SphereY = (float)SliderY.Value;

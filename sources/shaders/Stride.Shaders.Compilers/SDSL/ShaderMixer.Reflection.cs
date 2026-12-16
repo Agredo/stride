@@ -168,16 +168,19 @@ public partial class ShaderMixer
         // Collect variables by names
         string? compositionPath = null;
         var shaderNameWithComposition = string.Empty;
+        // After a composition, code belongs to the node that holds it again, such as the entry point wrappers appended at the end
+        var enclosingNodes = new Stack<(string? CompositionPath, string ShaderNameWithComposition)>();
         Dictionary<int, string> prefixes = new();
         foreach (var i in temp)
         {
             if (i.Op == Specification.Op.OpCompositionSDSL && (OpCompositionSDSL)i is { } composition)
             {
+                enclosingNodes.Push((compositionPath, shaderNameWithComposition));
                 compositionPath = composition.CompositionPath;
             }
             else if (i.Op == Specification.Op.OpCompositionEndSDSL)
             {
-                compositionPath = null;
+                (compositionPath, shaderNameWithComposition) = enclosingNodes.Pop();
             }
             else if (i.Op == Specification.Op.OpShaderSDSL && (OpShaderSDSL)i is { } shader)
             {
@@ -281,9 +284,6 @@ public partial class ShaderMixer
         // rule does not exist. See GetFirstUnorderedAccessSlot.
         if (options.ResourcesRegisterSeparate)
             uavSlot = GetFirstUnorderedAccessSlot(context);
-
-        // Structured buffers given Direct3D's tight layout (named in a marker at the end)
-        var tightStructuredBuffers = new List<string>();
 
         // TODO: do this once at root level and reuse for child mixin
         var samplerStates = new Dictionary<int, Graphics.SamplerStateDescription>();
@@ -409,10 +409,7 @@ public partial class ShaderMixer
                             var baseType = structuredBufferType.BaseType;
                             var layout = options.Direct3DStructuredBufferLayout ? SpirvBuilder.StructuredBufferLayout(baseType) : SpirvBuilder.AlignmentRules.StructuredBuffer;
                             if (layout == SpirvBuilder.AlignmentRules.StructuredBufferTight)
-                            {
                                 UseTightLayout(context, structuredBufferType);
-                                tightStructuredBuffers.Add(name);
-                            }
                             LayoutType(context, baseType, TypeModifier.None, layout);
                         }
                         else if (variableType is ByteAddressBufferType byteAddressBufferType)
@@ -453,7 +450,7 @@ public partial class ShaderMixer
 
                         samplerSlot++;
                     }
-                    else if (variableType is ConstantBufferSymbol)
+                    else if (variableType is ConstantBufferSymbol constantBuffer)
                     {
                         var resolved = effectResourceBinding with
                         {
@@ -475,9 +472,6 @@ public partial class ShaderMixer
                 }
             }
         }
-
-        if (tightStructuredBuffers.Count > 0)
-            context.Add(new OpSourceExtension(SpirvTools.TightStructuredBufferMarker + string.Join(" ", tightStructuredBuffers)));
     }
 
     /// <summary>
