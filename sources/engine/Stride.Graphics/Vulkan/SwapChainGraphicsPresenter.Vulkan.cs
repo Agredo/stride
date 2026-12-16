@@ -400,9 +400,40 @@ namespace Stride.Graphics
             acquireSemaphores = null;
             frameFences = null;
 
-            GraphicsDevice.NativeDeviceApi.vkDestroySwapchainKHR(swapChain, null);
+            var swapChainToDestroy = swapChain;
             swapChain = VkSwapchainKHR.Null;
+#if STRIDE_PLATFORM_IOS
+            // MoltenVK may change the CAMetalLayer in vkDestroySwapchainKHR, which UIKit only allows on the main thread.
+            if (Description.DeviceWindowHandle?.Context == Games.AppContextType.NativeSurface)
+            {
+                RunOnMainThread(() => DestroySwapchainKHR(swapChainToDestroy));
+                return;
+            }
+#endif
+            DestroySwapchainKHR(swapChainToDestroy);
         }
+
+        private unsafe void DestroySwapchainKHR(VkSwapchainKHR swapChain)
+        {
+            GraphicsDevice.NativeDeviceApi.vkDestroySwapchainKHR(swapChain, null);
+        }
+
+#if STRIDE_PLATFORM_IOS
+        private static void RunOnMainThread(Action action)
+        {
+            if (Foundation.NSThread.Current.IsMainThread)
+                action();
+            else
+                UIKit.UIApplication.SharedApplication.InvokeOnMainThread(action);
+        }
+
+        private unsafe VkSwapchainKHR CreateSwapchainKHR(IntPtr createInfoPtr)
+        {
+            var createInfo = (VkSwapchainCreateInfoKHR*)createInfoPtr;
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSwapchainKHR(createInfo, null, out var newSwapChain));
+            return newSwapChain;
+        }
+#endif
 
         private unsafe void CreateSwapChain(int width, int height, PixelFormat desiredFormat)
         {
@@ -601,7 +632,20 @@ namespace Stride.Graphics
                 swapchainCreateInfo.pNext = &formatListInfo;
             }
 
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSwapchainKHR(&swapchainCreateInfo, null, out var newSwapChain));
+            VkSwapchainKHR newSwapChain;
+#if STRIDE_PLATFORM_IOS
+            // MoltenVK configures the CAMetalLayer in vkCreateSwapchainKHR, which UIKit only allows on the main thread.
+            if (Description.DeviceWindowHandle?.Context == Games.AppContextType.NativeSurface)
+            {
+                var createInfoPtr = (IntPtr)(&swapchainCreateInfo);
+                newSwapChain = VkSwapchainKHR.Null;
+                RunOnMainThread(() => newSwapChain = CreateSwapchainKHR(createInfoPtr));
+            }
+            else
+#endif
+            {
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSwapchainKHR(&swapchainCreateInfo, null, out newSwapChain));
+            }
 
             DestroySwapchain();
 
@@ -616,9 +660,15 @@ namespace Stride.Graphics
             DestroySwapchain();
             if (surface != VkSurfaceKHR.Null)
             {
-                GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(surface, null);
+                var surfaceToDestroy = surface;
                 surface = VkSurfaceKHR.Null;
                 surfaceNativeSurface = IntPtr.Zero;
+#if STRIDE_PLATFORM_IOS
+                // MoltenVK removes its observer from the layer's view in vkDestroySurfaceKHR, which UIKit only allows on the main thread.
+                RunOnMainThread(() => GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(surfaceToDestroy, null));
+#else
+                GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(surfaceToDestroy, null);
+#endif
             }
             return CreateSurface();
         }
@@ -660,7 +710,13 @@ namespace Stride.Graphics
                     sType = VkStructureType.MetalSurfaceCreateInfoEXT,
                     pLayer = nativeSurface,
                 };
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateMetalSurfaceEXT(&createInfo, null, out surface));
+                // MoltenVK observes the layer's view in vkCreateMetalSurfaceEXT, which UIKit only allows on the main thread.
+                RunOnMainThread(() =>
+                {
+                    var localCreateInfo = createInfo;
+                    GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateMetalSurfaceEXT(&localCreateInfo, null, out var createdSurface));
+                    surface = createdSurface;
+                });
                 surfaceNativeSurface = nativeSurface;
 #else
                 throw new PlatformNotSupportedException("Native surfaces are only supported on Android and iOS.");
