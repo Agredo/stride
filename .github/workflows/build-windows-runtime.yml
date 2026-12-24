@@ -1,6 +1,8 @@
 name: Build Windows Runtime
 
 on:
+  push:
+    branches: [tmp/verify-embedding]
   workflow_dispatch:
     inputs:
       build-type:
@@ -43,6 +45,10 @@ jobs:
   Windows-Runtime:
     name: Windows Runtime (${{ github.event.inputs.graphics-api || inputs.graphics-api || 'Direct3D11' }}, ${{ github.event.inputs.build-type || inputs.build-type || 'Debug' }})
     runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [Direct3D11, Direct3D12, Vulkan]
     steps:
       # Bootstrap .github so the local composite action below is resolvable pre-checkout.
       - uses: actions/checkout@v7
@@ -64,6 +70,6 @@ jobs:
             -v:m -p:WarningLevel=0 `
             -p:Configuration=${{ github.event.inputs.build-type || inputs.build-type || 'Debug' }} `
             -p:StridePlatforms=Windows `
-            -p:StrideGraphicsApis=${{ github.event.inputs.graphics-api || inputs.graphics-api || 'Direct3D11' }} `
+            -p:StrideGraphicsApis=${{ matrix.api }} `
             -p:StrideSkipUnitTests=true `
             -p:StrideSkipAutoPack=true
