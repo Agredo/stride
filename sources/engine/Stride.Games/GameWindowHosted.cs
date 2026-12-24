@@ -97,6 +97,10 @@ internal sealed class GameWindowHosted : GameWindow<IHostSurface>
         focused = surface.IsFocused;
         surface.SizeChanged += OnSurfaceSizeChanged;
         surface.FocusChanged += OnSurfaceFocusChanged;
+
+        // The device starts with the preferred back buffer size, which can differ from the size of the view:
+        // the first iteration of Run applies the size of the view
+        sizeChangedPending = 1;
     }
 
     internal override void Resize(int width, int height)
