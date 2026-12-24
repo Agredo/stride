@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Threading;
 using Stride.Core.Mathematics;
 using Stride.Graphics;
 
@@ -21,6 +22,7 @@ internal sealed class GameWindowNativeSurface : GameWindow<INativeSurfaceProvide
     private int requestedHeight;
     private bool isMouseVisible = true;
     private volatile bool focused;
+    private int sizeChangedPending;
 
     public override bool AllowUserResizing
     {
@@ -125,6 +127,9 @@ internal sealed class GameWindowNativeSurface : GameWindow<INativeSurfaceProvide
 
         while (!Exiting)
         {
+            if (Interlocked.Exchange(ref sizeChangedPending, 0) != 0 && surface is { Width: > 0, Height: > 0 })
+                OnClientSizeChanged(this, EventArgs.Empty);
+
             RunCallback?.Invoke();
         }
 
@@ -146,11 +151,9 @@ internal sealed class GameWindowNativeSurface : GameWindow<INativeSurfaceProvide
         base.Destroy();
     }
 
-    private void OnSurfaceSizeChanged(object sender, EventArgs e)
-    {
-        if (surface is { Width: > 0, Height: > 0 })
-            OnClientSizeChanged(sender, e);
-    }
+    // The view raises SizeChanged on its UI thread. Run raises ClientSizeChanged on the game thread, between two frames,
+    // where GraphicsDeviceManager doesn't change the device and the handlers of the game run as with the other windows.
+    private void OnSurfaceSizeChanged(object sender, EventArgs e) => Interlocked.Exchange(ref sizeChangedPending, 1);
 
     private void OnSurfaceFocusChanged(object sender, EventArgs e)
     {

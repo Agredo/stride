@@ -51,12 +51,6 @@ namespace Stride.Games
                 case AppContextType.DesktopWPF:
                     res = NewGameContextWpf(requestedWidth, requestedHeight, isUserManagingRun);
                     break;
-                case AppContextType.UWPXaml:
-                    res = NewGameContextUWPXaml(requestedWidth, requestedHeight);
-                    break;
-                case AppContextType.UWPCoreWindow:
-                    res = NewGameContextUWPCoreWindow(requestedWidth, requestedHeight);
-                    break;
                 case AppContextType.iOS:
                     res = NewGameContextiOS();
                     break;
@@ -79,10 +73,9 @@ namespace Stride.Games
         /// <param name="panel">The panel provider the game renders into.</param>
         /// <param name="requestedWidth">The requested back-buffer width, in pixels.</param>
         /// <param name="requestedHeight">The requested back-buffer height, in pixels.</param>
-        /// <param name="isUserManagingRun">Whether the caller manages the game loop.</param>
-        public static GameContext NewGameContextWinUI3(Stride.Graphics.ISwapChainPanelProvider panel, int requestedWidth = 0, int requestedHeight = 0, bool isUserManagingRun = false)
+        public static GameContext NewGameContextWinUI3(Stride.Graphics.ISwapChainPanelProvider panel, int requestedWidth = 0, int requestedHeight = 0)
         {
-            return new GameContextWinUI3(panel, requestedWidth, requestedHeight, isUserManagingRun);
+            return new GameContextWinUI3(panel, requestedWidth, requestedHeight);
         }
 
         /// <summary>
@@ -91,10 +84,9 @@ namespace Stride.Games
         /// <param name="surface">The native surface provider the game renders into.</param>
         /// <param name="requestedWidth">The requested back-buffer width, in pixels.</param>
         /// <param name="requestedHeight">The requested back-buffer height, in pixels.</param>
-        /// <param name="isUserManagingRun">Whether the caller manages the game loop.</param>
-        public static GameContext NewGameContextNativeSurface(Stride.Graphics.INativeSurfaceProvider surface, int requestedWidth = 0, int requestedHeight = 0, bool isUserManagingRun = false)
+        public static GameContext NewGameContextNativeSurface(Stride.Graphics.INativeSurfaceProvider surface, int requestedWidth = 0, int requestedHeight = 0)
         {
-            return new GameContextNativeSurface(surface, requestedWidth, requestedHeight, isUserManagingRun);
+            return new GameContextNativeSurface(surface, requestedWidth, requestedHeight);
         }
 
         public static GameContext NewGameContextiOS()
@@ -123,24 +115,6 @@ namespace Stride.Games
             return new GameContextSDL(null, requestedWidth, requestedHeight, isUserManagingRun);
 #elif (STRIDE_UI_WINFORMS || STRIDE_UI_WPF)
             return new GameContextWinforms(null, requestedWidth, requestedHeight, isUserManagingRun);
-#else
-            return null;
-#endif
-        }
-
-        public static GameContext NewGameContextUWPXaml(int requestedWidth = 0, int requestedHeight = 0)
-        {
-#if STRIDE_PLATFORM_UWP
-            return new GameContextUWPXaml(null, requestedWidth, requestedHeight);
-#else
-            return null;
-#endif
-        }
-
-        public static GameContext NewGameContextUWPCoreWindow(int requestedWidth = 0, int requestedHeight = 0)
-        {
-#if STRIDE_PLATFORM_UWP
-            return new GameContextUWPCoreWindow(null, requestedWidth, requestedHeight);
 #else
             return null;
 #endif

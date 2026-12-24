@@ -254,6 +254,7 @@ namespace Stride.Graphics
             if (currentCommandList.Builder is null)
                 ThrowCommandListClosed();
 
+            AddDrawsToFrameCounters();
             FlushResourceBarriers();
 
             HResult result = NativeCommandList.Close();
@@ -1172,8 +1173,7 @@ namespace Stride.Graphics
             NativeCommandList.DrawInstanced((uint) vertexCount, InstanceCount: 1,
                                                                (uint) startVertexLocation, StartInstanceLocation: 0);
 
-            GraphicsDevice.FrameTriangleCount += (uint)vertexCount;
-            GraphicsDevice.FrameDrawCalls++;
+            CountDraw(vertexCount);
         }
 
         /// <summary>
@@ -1200,8 +1200,7 @@ namespace Stride.Graphics
             NativeCommandList.DrawIndexedInstanced((uint) indexCount, InstanceCount: 1,
                                                                       (uint) startIndexLocation, baseVertexLocation,
                                                                       StartInstanceLocation: 0);
-            GraphicsDevice.FrameDrawCalls++;
-            GraphicsDevice.FrameTriangleCount += (uint) indexCount;
+            CountDraw(indexCount);
         }
 
         /// <summary>
@@ -1220,8 +1219,7 @@ namespace Stride.Graphics
                                                                       (uint) instanceCount,
                                                                       (uint) startIndexLocation, baseVertexLocation,
                                                                       (uint) startInstanceLocation);
-            GraphicsDevice.FrameDrawCalls++;
-            GraphicsDevice.FrameTriangleCount += (uint) (indexCountPerInstance * instanceCount);
+            CountDraw(indexCountPerInstance * instanceCount);
         }
 
         /// <summary>
@@ -1240,7 +1238,7 @@ namespace Stride.Graphics
 
             ExecuteIndirect(GraphicsDevice.DrawIndexedCommandSignature, argumentsBuffer, alignedByteOffsetForArgs);
 
-            GraphicsDevice.FrameDrawCalls++;
+            CountDraw();
         }
 
         /// <summary>
@@ -1256,8 +1254,7 @@ namespace Stride.Graphics
 
             NativeCommandList.DrawInstanced((uint) vertexCountPerInstance, (uint) instanceCount,
                                                                (uint) startVertexLocation, (uint) startInstanceLocation);
-            GraphicsDevice.FrameDrawCalls++;
-            GraphicsDevice.FrameTriangleCount += (uint) (vertexCountPerInstance * instanceCount);
+            CountDraw(vertexCountPerInstance * instanceCount);
         }
 
         /// <summary>
@@ -1276,7 +1273,7 @@ namespace Stride.Graphics
 
             ExecuteIndirect(GraphicsDevice.DrawCommandSignature, argumentsBuffer, alignedByteOffsetForArgs);
 
-            GraphicsDevice.FrameDrawCalls++;
+            CountDraw();
         }
 
         /// <summary>
@@ -1315,7 +1312,7 @@ namespace Stride.Graphics
             // Tier 2 (tree) is added when IsDebugMode is set.
             GraphicsDevice.PushDebugScope(name);
 
-            if (!IsDebugMode)
+            if (!GraphicsDevice.IsProfilingSupported)
                 return;
 
             if (WinPixNative.IsAvailable)
@@ -1343,7 +1340,7 @@ namespace Stride.Graphics
         {
             GraphicsDevice.PopDebugScope();
 
-            if (!IsDebugMode)
+            if (!GraphicsDevice.IsProfilingSupported)
                 return;
 
             if (WinPixNative.IsAvailable)
@@ -2317,33 +2314,36 @@ namespace Stride.Graphics
                         throw new ArgumentOutOfRangeException(nameof(texture), "The Graphics Resource is a Texture, but its dimension is not one of the supported types.");
                 }
 
-                // TODO D3D12 allocate in upload heap (placed resources?)
-                var heap = new HeapProperties
+                // The region is laid out in the upload buffer as the only subresource of a texture of its size
+                SkipInit(out PlacedSubresourceFootprint footprint);
+                uint rowCount = 0;
+                ulong rowSizeInBytes = 0;
+                ulong uploadSize = 0;
+                NativeDevice.GetCopyableFootprints(in resourceDescription, FirstSubresource: 0, NumSubresources: 1, BaseOffset: 0,
+                                                   ref footprint, ref rowCount, ref rowSizeInBytes, ref uploadSize);
+
+                var uploadMemory = GraphicsDevice.AllocateUploadBuffer((int)uploadSize, out var uploadResource, out var uploadOffset, out var uploadLease,
+                                                                       D3D12.TextureDataPlacementAlignment);
+
+                var uploadRowPitch = (int)footprint.Footprint.RowPitch;
+                for (int slice = 0; slice < footprint.Footprint.Depth; slice++)
                 {
-                    CPUPageProperty = CpuPageProperty.WriteBack,
-                    MemoryPoolPreference = MemoryPool.L0,
-                    CreationNodeMask = 1,
-                    VisibleNodeMask = 1,
-                    Type = HeapType.Custom
-                };
+                    nint destination = uploadMemory + slice * (int)rowCount * uploadRowPitch;
+                    nint source = sourceData.DataPointer + slice * sourceData.SlicePitch;
 
-                HResult result = NativeDevice.CreateCommittedResource(in heap, HeapFlags.None,
-                                                                      in resourceDescription, ResourceStates.GenericRead,
-                                                                      pOptimizedClearValue: null,
-                                                                      out ComPtr<ID3D12Resource> nativeUploadTexture);
-                if (result.IsFailure)
-                    result.Throw();
+                    for (int row = 0; row < rowCount; row++)
+                    {
+                        MemoryUtilities.CopyWithAlignmentFallback((void*)destination, (void*)source, (uint)rowSizeInBytes);
+                        destination += uploadRowPitch;
+                        source += sourceData.RowPitch;
+                    }
+                }
 
-                GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, nativeUploadTexture);
+                // Done writing the upload buffer: a replaced one is released only after this frame, which runs the copy below
+                GraphicsDevice.ReleaseUploadBuffer(uploadLease);
 
-                scoped ref var fullBox = ref NullRef<D3D12Box>();
+                footprint.Offset = (ulong)uploadOffset;
 
-                result = nativeUploadTexture.WriteToSubresource(DstSubresource: 0, in fullBox,
-                                                                (void*) sourceData.DataPointer, (uint) sourceData.RowPitch, (uint) sourceData.SlicePitch);
-                if (result.IsFailure)
-                    result.Throw();
-
-                // Trigger copy
                 BeginTransfer(resource, BarrierLayout.CopyDest, destinationTransferTransitions);
                 FlushResourceBarriers();
 
@@ -2355,12 +2355,12 @@ namespace Stride.Graphics
                 };
                 var srcRegion = new TextureCopyLocation
                 {
-                    PResource = nativeUploadTexture,
-                    Type = TextureCopyType.SubresourceIndex,
-                    SubresourceIndex = 0
+                    PResource = uploadResource,
+                    Type = TextureCopyType.PlacedFootprint,
+                    PlacedFootprint = footprint
                 };
                 NativeCommandList.CopyTextureRegion(in destRegion, (uint) region.Left, (uint) region.Top, (uint) region.Front,
-                                                                       in srcRegion, in fullBox);
+                                                                       in srcRegion, pSrcBox: null);
 
                 RestoreAfterTransfer(resource, destinationTransferTransitions);
             }

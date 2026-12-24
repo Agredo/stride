@@ -72,9 +72,6 @@ namespace Stride.Games
         private readonly GameBase game;
 
         private bool deviceSettingsChanged;
-        // A reset sets the presenter's interval only after a change of SynchronizeWithVerticalRetrace:
-        // a resize keeps an interval the game set on the presenter itself
-        private bool presentIntervalChanged;
 
         private bool isFullScreen;
         private bool isReallyFullScreen;
@@ -421,17 +418,24 @@ namespace Stride.Games
         ///   and ensure smoother animations by waiting for the monitor to finish displaying the current frame;
         ///   <see langword="false"/> to not synchronize, which may result in faster frame rates but can lead to screen tearing.
         /// </value>
+        /// <remarks>
+        ///   Once the Graphics Device exists, this reads and sets the <see cref="GraphicsPresenter.PresentInterval"/> of its
+        ///   presenter (<see langword="true"/> for any interval but <see cref="PresentInterval.Immediate"/>), and a change
+        ///   applies from the next frame, without <see cref="ApplyChanges"/>.
+        /// </remarks>
         public bool SynchronizeWithVerticalRetrace
         {
-            get => synchronizeWithVerticalRetrace;
+            get => GraphicsDevice?.Presenter is { } presenter
+                ? presenter.PresentInterval != PresentInterval.Immediate
+                : synchronizeWithVerticalRetrace;
             set
             {
-                if (synchronizeWithVerticalRetrace != value)
-                {
-                    synchronizeWithVerticalRetrace = value;
-                    deviceSettingsChanged = true;
-                    presentIntervalChanged = true;
-                }
+                if (SynchronizeWithVerticalRetrace == value)
+                    return;
+
+                synchronizeWithVerticalRetrace = value;
+                if (GraphicsDevice?.Presenter is { } presenter)
+                    presenter.PresentInterval = value ? PresentInterval.One : PresentInterval.Immediate;
             }
         }
 
@@ -749,7 +753,7 @@ namespace Stride.Games
         /// <param name="foundDevices">A list of possible device configurations to be ranked and reordered.</param>
         protected virtual void RankDevices(List<GraphicsDeviceInformation> foundDevices)
         {
-            // Don't sort if there is a single device (mostly for XAML/UWP)
+            // Don't sort if there is a single device
             if (foundDevices.Count == 1)
                 return;
 
@@ -1331,7 +1335,6 @@ namespace Stride.Games
                     var graphicsDeviceInformation = FindBestDevice(forceCreate);
                     var presentationParameters = graphicsDeviceInformation.PresentationParameters;
                     presentationParameters.SkipBackBufferClampToWindow = SkipBackBufferClampToWindow;
-                    presentationParameters.PresentationInterval = SynchronizeWithVerticalRetrace ? PresentInterval.One : PresentInterval.Immediate;
                     // Give a chance to the game to modify the device settings before the device is created or reset
                     OnPreparingDeviceSettings(this, new PreparingDeviceSettingsEventArgs(graphicsDeviceInformation));
 
@@ -1376,8 +1379,6 @@ namespace Stride.Games
 
                         GraphicsDevice.Presenter.Description.PreferredFullScreenOutputIndex = newOutputIndex;
                         GraphicsDevice.Presenter.Description.RefreshRate = presentationParameters.RefreshRate;
-                        if (presentIntervalChanged)
-                            GraphicsDevice.Presenter.PresentInterval = presentationParameters.PresentationInterval;
 
                         try
                         {
@@ -1424,7 +1425,6 @@ namespace Stride.Games
                     if (presenterDescription.BackBufferHeight != 0)
                         height = presenterDescription.BackBufferHeight;
                     deviceSettingsChanged = false;
-                    presentIntervalChanged = false;
                 }
                 finally
                 {

@@ -17,9 +17,8 @@ public class GameContextNativeSurface : GameContext<INativeSurfaceProvider>
     /// <param name="surface">The native surface provider the game renders into.</param>
     /// <param name="requestedWidth">The requested back-buffer width, in pixels.</param>
     /// <param name="requestedHeight">The requested back-buffer height, in pixels.</param>
-    /// <param name="isUserManagingRun">Whether the caller manages the game loop.</param>
-    public GameContextNativeSurface(INativeSurfaceProvider surface, int requestedWidth = 0, int requestedHeight = 0, bool isUserManagingRun = false)
-        : base(surface ?? throw new ArgumentNullException(nameof(surface)), requestedWidth, requestedHeight, isUserManagingRun)
+    public GameContextNativeSurface(INativeSurfaceProvider surface, int requestedWidth = 0, int requestedHeight = 0)
+        : base(surface ?? throw new ArgumentNullException(nameof(surface)), requestedWidth, requestedHeight)
     {
         ContextType = AppContextType.NativeSurface;
     }
