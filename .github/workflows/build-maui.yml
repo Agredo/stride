@@ -1,6 +1,8 @@
 name: Build MAUI Embedding
 
 on:
+  push:
+    branches: [tmp/verify-maui-ci]
   workflow_dispatch:
     inputs:
       build-type:
