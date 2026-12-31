@@ -1,0 +1,54 @@
+name: TEMP Embedding samples
+on:
+  push:
+    branches: [tmp/samples-4571]
+jobs:
+  samples:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: winui, project: Stride.WinUI.Sample, platforms: Windows, apis: 'Direct3D11;Direct3D12' }
+          - { name: maui, project: Stride.Maui.Sample, platforms: Windows, apis: 'Direct3D11;Direct3D12' }
+          - { name: android, project: Stride.Maui.Sample, platforms: Android, apis: Direct3D11 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github
+      - uses: ./.github/actions/stride-checkout
+        with:
+          ref: ${{ github.ref }}
+          exclude: samples
+      - uses: ./.github/actions/runner-folders
+      - uses: ./.github/actions/unpublished-packages
+      - name: Install MAUI Workload
+        if: matrix.name != 'winui'
+        uses: ./.github/actions/stride-workload
+        with:
+          workloads: maui
+      - name: Target Windows on Arm
+        shell: pwsh
+        run: |
+          $f = 'sources\plugins\Embedding\${{ matrix.project }}\${{ matrix.project }}.csproj'
+          (Get-Content $f -Raw).Replace('$(NETCoreSdkPortableRuntimeIdentifier)', 'win-arm64') | Set-Content $f
+      - name: Build
+        shell: pwsh
+        run: |
+          dotnet build sources\plugins\Embedding\${{ matrix.project }}\${{ matrix.project }}.csproj `
+            -nr:false -v:m -p:WarningLevel=0 -p:Configuration=Debug `
+            "-p:StridePlatforms=${{ matrix.platforms }}" `
+            "-p:StrideGraphicsApis=$('${{ matrix.apis }}'.Replace(';','%3B'))" `
+            -p:EmbedAssembliesIntoApk=true `
+            -p:StrideSkipUnitTests=true -p:StrideSkipAutoPack=true
+      - name: List
+        if: always()
+        shell: pwsh
+        run: Get-ChildItem sources\plugins\Embedding\${{ matrix.project }}\bin -Recurse -Include *Sample.exe,*.apk | Select-Object FullName,Length | Format-List
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          retention-days: 3
+          path: |
+            sources/plugins/Embedding/${{ matrix.project }}/bin/Debug/${{ matrix.name == 'android' && '**/*-Signed.apk' || 'net10.0-windows*/**' }}
